@@ -211,7 +211,65 @@
   #help .sub td:first-child { color: #999; padding-left: 14px; }
   #hq { width: 100%; box-sizing: border-box; margin: 0 0 10px; padding: 4px 6px; font: 13px sans-serif;
         border: 1px solid #bbb; border-radius: 4px; background: #fff; color: #222; }
+  /* dark theme (T), in Tokyo Night colours: the panels, bars, cards and lists are dark; the pages stay white */
+  html.dark, html.dark body { background: #24283b; }
+  html.dark { color-scheme: dark; scrollbar-color: #414868 #16161e; }
+  html.dark #bar, html.dark #foot { background: #1a1b26; color: #c0caf5; }
+  html.dark body.past #bar { background: #6a3fa0; }
+  html.dark #bar input, html.dark #bar select, html.dark #bar button, html.dark #findbox input
+    { background: #292e42; color: #c0caf5; border-color: #414868; }
+  html.dark #bar kbd, html.dark #foot kbd { background: #292e42; color: #c0caf5; }
+  html.dark #mode, html.dark #hint, html.dark #findbox, html.dark #findinfo { color: #e0af68; }
+  html.dark #status.err { color: #f7768e; }
+  html.dark #toast { background: #9ece6a; color: #16161e; }
+  html.dark #toast.err { background: #f7768e; }
+  html.dark #news { background: #292e42; color: #a9b1d6; }
+  html.dark #news.agent, html.dark #news.ready { background: #9ece6a; color: #16161e; }
+  html.dark #news.ready { box-shadow: 0 0 0 3px rgba(158, 206, 106, .35); }
+  html.dark #news.lost { background: #e0af68; color: #16161e; }
+  html.dark #news.new, html.dark #changes { background: #7aa2f7; color: #16161e; }
+  html.dark .pg .num { color: #737aa2; }
+  html.dark #side, html.dark #toc, html.dark #hist, html.dark #help .card, html.dark .pg .card, html.dark #peek
+    { background: #16161e; color: #c0caf5; border-color: #414868; }
+  html.dark .pg .card, html.dark #peek { border-color: #7aa2f7; }
+  html.dark .pg .cardlink { background: #7aa2f7; }
+  html.dark .pg .card .h b { background: #7aa2f7; color: #16161e; }
+  html.dark #side h1, html.dark #toc h1, html.dark #hist h1, html.dark .grp { background: #1a1b26; color: #c0caf5; }
+  html.dark .grp { color: #737aa2; border-color: #292e42; }
+  html.dark .grp.old, html.dark .it .c.none, html.dark .pg .card .none, html.dark .hn, html.dark #help .sub td:first-child { color: #565f89; }
+  html.dark .it, html.dark .hr { border-color: #292e42; }
+  html.dark .it:hover, html.dark .hi:hover, html.dark .t:hover, html.dark .grp.chgs:hover { background: #292e42; }
+  html.dark .it.on, html.dark .t.on, html.dark .hr.on { background: #283457; }
+  html.dark .it.on { outline-color: #f7768e; box-shadow: inset 4px 0 0 #f7768e; }
+  html.dark .t.on, html.dark .hr.on { box-shadow: inset 3px 0 0 #f7768e; }
+  html.dark .it.new { background: rgba(61, 89, 161, .3); box-shadow: inset 3px 0 0 #7aa2f7; }
+  html.dark .it .l1, html.dark .it .l2.me b, html.dark #side h1 small, html.dark #toc h1 small, html.dark #hist h1 small,
+    html.dark .hh small, html.dark .hs, html.dark .t .n, html.dark .pg .card .h, html.dark .pg .card .k,
+    html.dark .pg .card .yours, html.dark .pg .card .yours b, html.dark .pg .card .rep.mine b, html.dark .pg .card .was,
+    html.dark .pg .card .ctx, html.dark .hi .ctx, html.dark #peek .h, html.dark #editor small { color: #737aa2; }
+  html.dark .it .l1 .qq, html.dark .it .q, html.dark .hi i, html.dark .pg .card .rep.mine, html.dark #help td:first-child { color: #a9b1d6; }
+  html.dark .it .l2 b, html.dark .it .r b, html.dark .hi b, html.dark .pg .card .t, html.dark .pg .card .rep b { color: #7aa2f7; }
+  html.dark .it .r, html.dark .pg .card .rep { border-left-color: #7aa2f7; }
+  html.dark .it .r.mine, html.dark .pg .card .rep.mine { border-left-color: #565f89; }
+  html.dark .it .q.strike, html.dark .it .q s { text-decoration-color: #f7768e; }
+  html.dark .pg .card .chl, html.dark #editor, html.dark #peek .h { border-color: #292e42; }
+  html.dark .st { background: #292e42; color: #a9b1d6; }
+  html.dark .st.new { background: #7aa2f7; color: #16161e; }
+  html.dark .st.read { background: rgba(122, 162, 247, .18); color: #7aa2f7; }
+  html.dark .st.wait { background: rgba(224, 175, 104, .18); color: #e0af68; }
+  html.dark .st.skip { background: rgba(247, 118, 142, .18); color: #f7768e; }
+  html.dark .st.done { background: rgba(158, 206, 106, .18); color: #9ece6a; }
+  html.dark .st.chg { background: transparent; color: #7aa2f7; box-shadow: inset 0 0 0 1px #7aa2f7; }
+  html.dark .pg .card del, html.dark .hi del { color: #f7768e; background: rgba(247, 118, 142, .15); }
+  html.dark .pg .card ins, html.dark .hi ins, html.dark .it .q u { color: #9ece6a; background: rgba(158, 206, 106, .15); }
+  html.dark .pg .card kbd, html.dark #help kbd { background: #292e42; border-color: #414868; color: #c0caf5; }
+  html.dark #editor textarea, html.dark #hq { background: #1a1b26; color: #c0caf5; border-color: #414868; }
+  html.dark #editor textarea:focus { border-color: #7aa2f7; }
 </style>
+<script>
+  // the theme is shared by all tabs; dark unless light was chosen with T
+  if (localStorage.getItem('theme') !== '"light"') document.documentElement.classList.add('dark');
+</script>
 </head>
 <body>
 <div id="bar">
@@ -225,7 +283,7 @@
   <span id="status">loading …</span>
 </div>
 <div id="pages"></div>
-<div id="foot"><span id="mode">normal</span><span id="findbox">/<input id="q" type="text" spellcheck="false"></span><span id="findinfo"></span><span id="keys"><kbd>a</kbd> comment/reply &nbsp;<kbd>s</kbd> strike &nbsp;<kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>w</kbd> <kbd>b</kbd> move &nbsp;<kbd>v</kbd>/<kbd>V</kbd> select &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>m</kbd> changes &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>/</kbd> search &nbsp;<kbd>t</kbd> contents &nbsp;<kbd>Ctrl</kbd>+<kbd>o</kbd> back &nbsp;<kbd>K</kbd> preview &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
+<div id="foot"><span id="mode">normal</span><span id="findbox">/<input id="q" type="text" spellcheck="false"></span><span id="findinfo"></span><span id="keys"><kbd>a</kbd> comment/reply &nbsp;<kbd>s</kbd> strike &nbsp;<kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>w</kbd> <kbd>b</kbd> move &nbsp;<kbd>v</kbd>/<kbd>V</kbd> select &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>m</kbd> changes &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>/</kbd> search &nbsp;<kbd>t</kbd> contents &nbsp;<kbd>Ctrl</kbd>+<kbd>o</kbd> back &nbsp;<kbd>K</kbd> preview &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>T</kbd> theme &nbsp;<kbd>?</kbd> all keys</span></div>
 <div id="side"><h1>Comments (<span id="count">0</span>) <small id="archive"></small></h1><div id="list"></div></div>
 <div id="peek"><div class="h"></div><canvas></canvas></div>
 <div id="toc"><h1>Contents <small>j / k move · Enter go · Esc close</small></h1><div id="toclist"></div></div>
@@ -251,6 +309,7 @@
     <tr><td><kbd>u</kbd></td><td>undo the last delete</td></tr>
     <tr><td><kbd>c</kbd></td><td>hide or show the comment list</td></tr>
     <tr><td><kbd>C</kbd></td><td>hide or show the highlights on the page</td></tr>
+    <tr><td><kbd>T</kbd></td><td>switch between the dark and the light theme</td></tr>
     <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>next / previous in the comment list, from the top: what was answered first, then the open ones, then the changes; done ones of earlier rounds are skipped unless <kbd>D</kbd> shows them; a card shows the reply, your comment and the change (<kbd>gn</kbd> / <kbd>gN</kbd> do the same)</td></tr>
     <tr><td><kbd>Enter</kbd></td><td>follow the link under the cursor; <kbd>Tab</kbd> moves the cursor to the next link</td></tr>
     <tr><td><kbd>K</kbd></td><td>preview the target of the link under the cursor (resting the mouse on a link does the same); <kbd>j</kbd> / <kbd>k</kbd> or the wheel scroll it within the page, a click on it goes there, <kbd>Esc</kbd> or <kbd>K</kbd> closes it</td></tr>
@@ -1880,6 +1939,15 @@ function toggleSide() {
 addEventListener('resize', () => { placePages(); if (state.item || state.editing) showCard(); });
 // hides the highlights to read the clean page; the selected one stays visible
 function toggleHl() { document.body.classList.toggle('no-hl'); setMode(state.mode); }
+// T: dark or light panels; the other tabs follow through the storage event
+function toggleTheme() {
+  const dark = document.documentElement.classList.toggle('dark');
+  store.set('theme', dark ? 'dark' : 'light');
+  hint(dark ? 'dark theme' : 'light theme');
+}
+window.addEventListener('storage', e => {
+  if (e.key === 'theme') document.documentElement.classList.toggle('dark', e.newValue !== '"light"');
+});
 function toggleHelp() {
   $('help').classList.toggle('open');
   $('hq').value = '';
@@ -3116,6 +3184,7 @@ function handleKey(e) {
   switch (k) {
     case 'V': e.preventDefault(); startVisual('vline'); return;
     case 'C': e.preventDefault(); toggleHl(); return;
+    case 'T': e.preventDefault(); toggleTheme(); return;
     case 'D': e.preventDefault(); state.archive = !state.archive; drawList(); showNews(); return;
     case 'P': e.preventDefault(); setSingle(!state.single); return;
     case 'm': case 'M': e.preventDefault(); showChanges(k === 'm' ? BASE : 'commit'); return;

@@ -119,6 +119,7 @@ other `--wait` starts within a few seconds.
 | `u` | undo the last delete |
 | `c` | hide or show the comment list, so the page gets the full width |
 | `C` | hide or show the highlights and the link marks on the page, to read the clean text; the selected one stays visible |
+| `T` | switch the window between the dark theme (Tokyo Night colours) and the light theme; the pages stay white. It starts dark, and the choice is kept for all tabs |
 | `n` / `p` | go to the next / previous in the comment list, top to bottom: the answered comments first, then the open ones, then the changes; done comments of earlier rounds are skipped unless `D` shows them; a card shows the reply, your comment and the changes near it (see "What changed"); `gn` / `gN` do the same |
 | `Enter` | follow the link under the cursor (a click on a link does the same); `Tab` / `Shift` `Tab` move the cursor to the next / previous link on the page |
 | `K` | preview the target of the link under the cursor: a crop of the target page in a popup (resting the mouse on a link does the same); `j` / `k` or the mouse wheel scroll it within the target page, a click on it goes there, `Esc` or `K` closes it |

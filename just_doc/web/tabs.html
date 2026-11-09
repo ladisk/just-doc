@@ -160,7 +160,20 @@
   .hi del { color: #c00000; background: #ffe3e3; }
   .hi ins { color: #0b5d1e; background: #d4f5d4; text-decoration: none; font-weight: 600; }
   .hn { margin: 2px 12px 8px 18px; color: #999; }
+  /* dark theme (T in a viewer), in Tokyo Night colours */
+  html.dark, html.dark body { background: #24283b; }
+  html.dark body { --strip: #16161e; --raised: #1a1b26; --accent: #7aa2f7; }
+  html.dark #tabs, html.dark .grow { color: #737aa2; }
+  html.dark .tab.on, html.dark .grow.cur { color: #c0caf5; }
+  html.dark .tab b, html.dark .grow b { color: #16161e; }
+  html.dark kbd { background: #292e42; color: #c0caf5; }
 </style>
+<script>
+  // the same theme as the viewers: dark unless light was chosen with T; it follows a change in a viewer
+  const dark = () => document.documentElement.classList.toggle('dark', localStorage.getItem('theme') !== '"light"');
+  dark();
+  window.addEventListener('storage', e => { if (e.key === 'theme') dark(); });
+</script>
 </head>
 <body class="one">
 <div id="groups"></div>

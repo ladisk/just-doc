@@ -18,6 +18,7 @@ just-doc                   # list the open documents; open the window again if i
 just-doc book.pdf --wait   # open it, wait for Ctrl+Enter, then print the comments
 just-doc book.pdf --reply 2 "text"   # add a reply to comment 2
 just-doc --hc-terminal t12 # bring the window up with the last document from hc terminal t12
+just-doc book.pdf --line 120 --tex ch.tex   # jump to the place of line 120 of ch.tex (SyncTeX)
 just-doc --guide           # how a coding assistant reviews a document with you
 ```
 
@@ -123,6 +124,8 @@ other `--wait` starts within a few seconds.
 | `Enter` | follow the link under the cursor (a click on a link does the same); `Tab` / `Shift` `Tab` move the cursor to the next / previous link on the page |
 | `K` | preview the target of the link under the cursor: a crop of the target page in a popup (resting the mouse on a link does the same); `j` / `k` or the mouse wheel scroll it within the target page, a click on it goes there, `Esc` or `K` closes it |
 | `Ctrl` `o` / `Ctrl` `i` | jump back to where you were before a jump / forward again; the back / forward buttons of the mouse do the same |
+| `gs` | go to the LaTeX source of the cursor: opens it in your editor (see "LaTeX: jumping between editor and PDF") |
+| `Ctrl` + click | the same for the place you click; the cursor goes there too |
 | `/` | search the whole PDF: type the text, `Enter`; then `n` / `N` go to the next / previous match and `Esc` ends the search |
 | `t` | table of contents: `j` / `k` move, `Enter` goes there, `Esc` closes |
 | `h` `j` `k` `l`, `w` `b` `e`, `0` `$` | move the cursor (see below); the page follows it |
@@ -511,6 +514,44 @@ The lookup uses the position of the comment in the PDF. After compiling again
 the window moves the comments to their text in the new PDF (see "When the
 document changes"), so the lines stay right as long as the document is open
 in the window, or is opened once before `--read`.
+
+### LaTeX: jumping between editor and PDF
+
+With SyncTeX you can jump from the editor to the PDF and back.
+
+**Editor to PDF.** `--line` takes a line of the source, `--tex` its file (default:
+the `.tex` next to the PDF, with the same name):
+
+```bash
+just-doc main.pdf --line 120 --tex /path/chapter.tex
+```
+
+The window shows that tab, scrolls to the place, puts the cursor on the word
+there and flashes the place for a second. `Ctrl+o` jumps back. If just-doc is
+running already, the command returns at once; if not, it starts just-doc in the
+background. A document that is not open yet is opened first. If SyncTeX finds
+nothing, the command says so and ends with a non-zero status.
+
+**PDF to editor.** Press `gs` to go to the source of the cursor, or `Ctrl` and
+click on a place. just-doc runs the command in the environment variable
+`JUST_DOC_EDITOR`, with `%f` for the file and `%l` for the line. It is read when
+just-doc starts. The command is split like a shell would split it, but no shell
+runs it. Without the variable, or when SyncTeX finds nothing, the window says why.
+
+With Neovim and [vimtex](https://github.com/lervag/vimtex):
+
+```lua
+vim.g.vimtex_view_method = "general"
+vim.g.vimtex_view_general_viewer = "just-doc"
+vim.g.vimtex_view_general_options = "@pdf --line @line --tex @tex"
+```
+
+vimtex puts the PDF, the line and the file in `@pdf`, `@line` and `@tex` (already
+quoted for the shell). For the way back, start just-doc with:
+
+```bash
+export JUST_DOC_EDITOR="nvim --headless -c \"VimtexInverseSearch %l '%f'\""
+```
 
 ## Markdown files
 

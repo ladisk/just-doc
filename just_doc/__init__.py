@@ -25,6 +25,9 @@ Usage
                                  (--size 1500x900), to check it; opens nothing
     just-doc book.pdf --read     print the comments (with source lines if
                                  book.synctex.gz is next to the PDF)
+    just-doc book.pdf --line 120 [--tex ch.tex]
+                                 jump to the PDF place of line 120 of the
+                                 source (SyncTeX, forward search from an editor)
     just-doc book.pdf --export   write book.commented.pdf with the comments
                                  as ordinary PDF annotations
     just-doc book.pdf --wait     open it, wait for Ctrl+Enter in the window,
@@ -58,6 +61,7 @@ import getpass
 import hashlib
 import html
 import json
+import math
 import mimetypes
 import queue
 import os
@@ -1187,6 +1191,7 @@ class Tabs:
         self.roots = {}      # id -> the project folder of a local document, see project_root
         self.remote = {}     # id -> a document (live page or PDF) of a just-doc on another machine, see open_remote
         self.forwards = Forwards()
+        self.spot = None     # the last forward search: its number, tab id and place (rect), and when it came
         self.quit = False    # set by the q key: the windows close and just-doc stops
         self.exit_reason = None  # why this just-doc stops, for its log (see serve)
         self.opening = 0     # until when (time.monotonic) a window that this just-doc opened is still starting
@@ -1425,6 +1430,14 @@ class Tabs:
             self.version += 1
             self.changed.notify_all()
 
+    def jump(self, key, rect):
+        """Tell the window to show a place of a document (a forward search)."""
+        with self.changed:
+            n = (self.spot["n"] if self.spot else 0) + 1
+            self.spot = {"n": n, "id": key, "rect": rect, "at": time.monotonic()}
+            self.version += 1
+            self.changed.notify_all()
+
     def touch(self, key):
         """Tell the window that the comments of a document were changed from outside."""
         with self.changed:
@@ -1519,9 +1532,12 @@ class Tabs:
                          # how the window loaded it: null not yet, "" shown, else the error the author sees
                          "load": self.load_error(key) or ("" if key in self.load else None)})
         groups = group_tabs(tabs)
+        # a jump is shown for half a minute, so a window that opens a moment later does it too
+        spot = self.spot
+        goto = {k: spot[k] for k in ("n", "id", "rect")} if spot and time.monotonic() - spot["at"] < 30 else None
         # build: the window loads itself again when just-doc was updated (restarted with another version)
-        return {"tabs": tabs, "groups": groups, "focus": self.focus, "opened": self.opened, "quit": self.quit,
-                "build": VERSION}
+        return {"tabs": tabs, "groups": groups, "focus": self.focus, "opened": self.opened, "goto": goto,
+                "quit": self.quit, "build": VERSION}
 
     def committed(self, key, doc):
         """Keep the PDF of a document as it is when a commit is made in its repository."""
@@ -2090,6 +2106,28 @@ def make_handler(tabs):
                 tabs.open_remote(info)
                 self._json(200, {"ok": True, "windows": windows})
                 return
+            if route == "/api/goto":
+                # JSON only, as for /api/open: another web page cannot make the window jump
+                if self.headers.get("Content-Type") != "application/json":
+                    self._json(400, {"error": "JSON expected"})
+                    return
+                try:
+                    obj = self._body()
+                    path = str(obj["path"])
+                    rect = {k: float(obj[k]) for k in ("p", "x", "y", "w", "h")}
+                    if not all(math.isfinite(v) for v in rect.values()):
+                        raise ValueError("numbers expected")
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
+                    return
+                found = next((k for k, d in dict(tabs.docs).items() if str(d) == path), None)
+                if found is None:
+                    self._json(404, {"error": "this document is not open"})
+                    return
+                windows = tabs.windows
+                tabs.jump(found, {**rect, "p": int(rect["p"])})
+                self._json(200, {"ok": True, "windows": windows})
+                return
             if route == "/api/quit":
                 # as for /api/open: JSON only, so that another web page cannot stop just-doc
                 if self.headers.get("Content-Type") != "application/json":
@@ -2128,8 +2166,20 @@ def make_handler(tabs):
                 tabs.close(key)
                 self._json(200, {"ok": True})
                 return
-            if route not in ("/api/export", "/api/pdf", "/api/annotations", "/api/reply", "/api/done") or doc is None:
+            if route not in ("/api/export", "/api/pdf", "/api/annotations", "/api/reply", "/api/done", "/api/source") or doc is None:
                 self._json(404, {"error": "not found"})
+                return
+            if route == "/api/source":
+                # starts a program, so JSON only: another web page cannot send it
+                try:
+                    if self.headers.get("Content-Type") != "application/json":
+                        raise ValueError("JSON expected")
+                    obj = self._body()
+                    where = open_source(doc, int(obj["p"]), float(obj["x"]), float(obj["y"]))
+                except Exception as exc:  # noqa: BLE001
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {"ok": True, "file": where[0], "line": where[1]})
                 return
             if route == "/api/done":
                 try:
@@ -3078,25 +3128,106 @@ def show(port, window):
         open_window(url)
 
 
-def source_line(doc, rect, centre=False):
-    """Map a highlight to ``file:line`` in the TeX source via SyncTeX, if available.
-
-    A text highlight is looked up at its start, a rectangle at its centre.
-    """
+def synctex_problem(doc):
+    """Say why SyncTeX cannot be used for ``doc``, or return None when it can."""
     if not shutil.which("synctex"):
-        return None
+        return "the synctex program was not found"
     if not any(doc.with_suffix(ext).exists() for ext in (".synctex.gz", ".synctex")):
+        return f"no {doc.stem}.synctex.gz next to the PDF (compile with -synctex=1)"
+    return None
+
+
+def synctex_edit(doc, page, x, y):
+    """Return the TeX ``(file, line)`` at a point of a PDF page (in points), or None."""
+    if synctex_problem(doc):
         return None
-    x = rect["x"] + (rect["w"] / 2 if centre else 2)
-    spot = f"{rect['p']}:{x:.2f}:{rect['y'] + rect['h'] / 2:.2f}:{doc.name}"
-    res = subprocess.run(["synctex", "edit", "-o", spot], cwd=doc.parent, capture_output=True, text=True)
+    res = subprocess.run(["synctex", "edit", "-o", f"{page}:{x:.2f}:{y:.2f}:{doc.name}"], cwd=doc.parent,
+                         capture_output=True, text=True)
     name = line = None
     for row in res.stdout.splitlines():
         if row.startswith("Input:") and name is None:
             name = os.path.normpath(row[6:])
         elif row.startswith("Line:") and line is None:
             line = row[5:]
-    return f"{name}:{line}" if name and line else None
+    return (name, line) if name and line else None
+
+
+def source_line(doc, rect, centre=False):
+    """Map a highlight to ``file:line`` in the TeX source via SyncTeX, if available.
+
+    A text highlight is looked up at its start, a rectangle at its centre.
+    """
+    x = rect["x"] + (rect["w"] / 2 if centre else 2)
+    found = synctex_edit(doc, rect["p"], x, rect["y"] + rect["h"] / 2)
+    return f"{found[0]}:{found[1]}" if found else None
+
+
+def synctex_view(doc, tex, line):
+    """Return the place in the PDF of a source line as a rectangle (page, x, y, w, h in points).
+
+    Raises RuntimeError, with the reason, when SyncTeX does not find it.
+    """
+    problem = synctex_problem(doc)
+    if problem:
+        raise RuntimeError(problem)
+    res = subprocess.run(["synctex", "view", "-i", f"{line}:0:{tex}", "-o", doc.name], cwd=doc.parent,
+                         capture_output=True, text=True)
+    got = {}
+    for row in res.stdout.splitlines():
+        key, _, value = row.partition(":")
+        if key in ("Page", "h", "v", "W", "H") and key not in got:
+            got[key] = float(value)
+    if len(got) < 5:
+        raise RuntimeError(f"SyncTeX found no place for {tex.name}:{line}")
+    # v is the baseline, so the box goes from v - H to v
+    return {"p": int(got["Page"]), "x": round(got["h"], 2), "y": round(got["v"] - got["H"], 2),
+            "w": round(got["W"], 2), "h": round(got["H"], 2)}
+
+
+def open_source(doc, page, x, y):
+    """Open the TeX source of a PDF point in the editor of JUST_DOC_EDITOR; return ``(file, line)``.
+
+    %f and %l in the command are the file and the line. Raises RuntimeError with the reason.
+    """
+    command = os.environ.get("JUST_DOC_EDITOR")
+    if not command:
+        raise RuntimeError("JUST_DOC_EDITOR is not set (the editor command, with %f and %l)")
+    problem = synctex_problem(doc)
+    if problem:
+        raise RuntimeError(problem)
+    found = synctex_edit(doc, page, x, y)
+    if not found:
+        raise RuntimeError("SyncTeX found no source for this place")
+    name = str(doc.parent / found[0])
+    cmd = [arg.replace("%f", name).replace("%l", found[1]) for arg in shlex.split(command)]
+    try:
+        subprocess.Popen(cmd, cwd=doc.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        raise RuntimeError(f"could not start the editor: {exc}") from exc
+    return name, found[1]
+
+
+def forward(doc, tex, line, port, window):
+    """Show the place of a source line in the window; start just-doc or open the tab if needed."""
+    problem = None
+    try:
+        spot = synctex_view(doc, tex or doc.with_suffix(".tex"), line)
+    except RuntimeError as exc:
+        spot, problem = None, str(exc)
+        print(problem, file=sys.stderr)
+    found = running(doc, port)
+    if found:
+        url = found[0]
+        if window and not found[2]:
+            open_window(url)
+    else:
+        url = open_doc(doc, port, window, quiet=True)
+    if spot:
+        ask(url + "api/goto", {"path": str(doc), **spot})
+        print(f"{doc.name}: p. {spot['p']}")
+    if problem:
+        sys.exit(1)
 
 
 class PageText(HTMLParser):
@@ -3310,6 +3441,10 @@ def main():
     ap.add_argument("--done", action="append", metavar="N", default=[],
                     help="mark comment N as done: its highlight fades and leaves at the next Ctrl+Enter; can be given several times")
     ap.add_argument("--from", dest="name", default="reply", metavar="NAME", help="with --reply: the name on the reply")
+    ap.add_argument("--line", type=int, metavar="N",
+                    help="show the place of line N of the TeX source in the PDF (SyncTeX); opens the file if it is not open")
+    ap.add_argument("--tex", type=Path, metavar="FILE",
+                    help="with --line: the TeX file of that line (default: the .tex next to the PDF)")
     ap.add_argument("--export", action="store_true", help="write <name>.commented.pdf with the comments inside")
     ap.add_argument("--live", action="store_true",
                     help="show an HTML file as it is, with its scripts running, instead of as a PDF (a picture is always shown so); its comments are kept in <name>.live.comments.json")
@@ -3348,10 +3483,12 @@ def main():
             hc_terminal(args.hc_terminal, args.port, not args.no_window, args.as_print, args.doc)
         return
     if args.pdf is None:
-        if args.reply or args.done or args.wait or args.read or args.export:
+        if args.reply or args.done or args.wait or args.read or args.export or args.line is not None:
             ap.error("the file is missing")
         show(args.port, not args.no_window)
         return
+    if args.tex and args.line is None:
+        ap.error("--tex needs --line")
     doc = args.pdf.resolve()
     if not doc.is_file():
         sys.exit(f"not found: {doc}")
@@ -3374,6 +3511,8 @@ def main():
         elif args.export:
             out, count = export(doc)
             print(f"{count} annotation(s) -> {out}")
+        elif args.line is not None:
+            forward(doc, args.tex.resolve() if args.tex else None, args.line, args.port, not args.no_window)
         elif args.reply or args.done:
             reply(doc, args.reply or [], args.done, args.name, args.port, args.live)
         elif args.wait:

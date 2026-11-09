@@ -222,6 +222,9 @@ window.tabWaiting = id => waits[id];
 const pending = {};  // document id -> whether a Ctrl+Enter in it was not taken by a --wait yet
 window.tabPending = id => pending[id];
 let opened = +(sessionStorage.getItem('opened') || -1);   // the last "open" request that was shown
+let gone = sessionStorage.getItem('goto');                  // the last forward search that was shown
+let started = null;  // the forward search that waits for its viewer
+const recent = {};   // document id -> the last place shown in it, and when: a reload that follows shows it again
 
 function show(id) {
   if (!frames[id]) return;
@@ -359,6 +362,17 @@ function draw() {
   if (shown) document.title = (ready ? '✓ ' : '') + (all ? `(${all}) ` : '') + shown.name + ' – just-doc';
 }
 
+// shows a place in a viewer as soon as the viewer is ready (not one that is about to reload);
+// done() is called when it was shown
+function goSpot(id, rect, done, tries = 600) {
+  const w = frames[id] && frames[id].contentWindow;
+  if (w && w.__ready && !w.__old && w.gotoSpot) {
+    w.gotoSpot(rect);
+    recent[id] = { rect, at: Date.now() };
+    if (done) done();
+  } else if (tries && frames[id]) setTimeout(() => goSpot(id, rect, done, tries - 1), 100);
+}
+
 // the server sends the list of documents when it changes
 function sync(msg) {
   if (msg.quit) {
@@ -401,7 +415,10 @@ function sync(msg) {
       const w = frames[t.id].contentWindow;
       // a live page keeps its scroll position
       if (t.live) frames[t.id].dataset.scroll = JSON.stringify([w.scrollX, w.scrollY]);
+      w.__old = true;
       w.location.reload();
+      // a place that was shown a moment ago is lost with the old viewer: show it in the new one
+      if (recent[t.id] && Date.now() - recent[t.id].at < 15000) goSpot(t.id, recent[t.id].rect);
     }
     files[t.id] = t.file;
     if (t.live) continue;
@@ -417,6 +434,13 @@ function sync(msg) {
     opened = msg.opened;
     sessionStorage.setItem('opened', opened);
     show(msg.focus);
+  }
+  // a forward search: its tab is shown and the viewer goes to the place
+  const g = msg.goto && String(msg.goto.n);
+  if (g && g !== gone && g !== started && frames[msg.goto.id]) {
+    started = g;
+    show(msg.goto.id);
+    goSpot(msg.goto.id, msg.goto.rect, () => { gone = g; sessionStorage.setItem('goto', g); });
   }
   if (frames[active]) draw();
   else {

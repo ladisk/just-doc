@@ -185,6 +185,17 @@ try {
   await fetch(`${base}/api/close?d=${pdf.id}`, { method: 'POST' });
   check('the group "other" is gone with its last tab', !!(await until(async () => (await groups()).map(g => g.id).join() === 't1,t2', 5000)), JSON.stringify(await groups()));
 
+  // 7b. a --wait lights its group and its tab green; the light goes out when it ends
+  const waiter = spawn(jdbin, [x, '--live', '--wait', '--port', String(SP), '--no-window'], { env: env('t2'), stdio: 'ignore' });
+  procs.push(waiter);
+  const lights = () => top(`const r = [...document.querySelectorAll('.grow')].find(r => r.textContent.includes('knauf'));
+    const t = [...document.querySelectorAll('.tab')].find(t => t.textContent.includes('x.html'));
+    return (r?.querySelector('u.wait') ? 'row' : '') + (t?.querySelector('u.wait') ? '+tab' : '')`);
+  await top(`document.querySelectorAll('.grow')[1].click(); return 1`);
+  check('a --wait lights its group and its tab green', !!(await until(async () => (await lights()) === 'row+tab', 10000)), await lights());
+  waiter.kill();
+  check('the light goes out when the --wait ends', !!(await until(async () => (await lights()) === '', 10000)), await lights());
+
   // 8. the same label twice gets the terminal id
   run('t4', k2, '--live');
   const two = (await groups()).filter(g => g.id === 't2' || g.id === 't4').map(g => g.label).sort().join();

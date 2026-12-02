@@ -35,7 +35,9 @@
   .grow .n { flex: none; min-width: 12px; text-align: right; font-size: 11px; color: #6f747c; font-variant-numeric: tabular-nums; }
   .grow.cur .n { color: #9aa0a8; }
   .grow b, .tab b { flex: none; background: var(--accent); color: #fff; border-radius: 8px; padding: 0 6px; font-size: 10.5px; line-height: 16px; font-weight: 600; }
-  .grow u { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #ffb347; }
+  /* a light: green while an assistant's --wait waits for you, orange for a Ctrl+Enter no --wait took yet */
+  .grow u, .tab u { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #ffb347; }
+  .grow u.wait, .tab u.wait { background: #3fb950; box-shadow: 0 0 6px 1px rgba(63, 185, 80, .8); }
   /* the tabs of the shown group, in one row above the pages */
   #tabs { display: flex; position: absolute; left: var(--left); right: 0; top: 0; height: var(--bar); background: var(--strip);
           color: #9a9fa7; user-select: none; box-shadow: inset 0 -1px 0 #111214; }
@@ -50,9 +52,9 @@
   .tab.on { background: var(--raised); color: #fff; box-shadow: inset 0 2px 0 var(--accent); }
   .tab .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab i { flex: none; font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
-           line-height: 15px; padding: 0 5px; border-radius: 3px; background: rgba(63, 185, 80, .18); color: #56d364; }
+           line-height: 15px; padding: 0 5px; border-radius: 3px; background: rgba(47, 123, 255, .2); color: #79a8ff; }
   /* a live tab that is not shown: a dot in place of the "live" mark */
-  .tab i.dot { width: 6px; height: 6px; padding: 0; border-radius: 50%; background: #3fb950; }
+  .tab i.dot { width: 6px; height: 6px; padding: 0; border-radius: 50%; background: #5b6470; }
   .tab .x { flex: none; width: 16px; height: 16px; line-height: 15px; text-align: center; border-radius: 3px; font-size: 14px;
             color: #9a9fa7; visibility: hidden; }
   .tab:hover .x, .tab.on .x { visibility: visible; }
@@ -236,6 +238,12 @@ window.tabNews = (id, n, ready) => { news[id] = n; done[id] = ready; draw(); };
 
 const groupOf = t => t.group || '';
 const inGroup = g => tabs.filter(t => groupOf(t) === g);
+// the light of tabs: green while a --wait waits for one of them, orange for a Ctrl+Enter not taken yet
+const light = ts => {
+  if (ts.some(t => t.waiting)) { const u = el('u', 'wait'); u.title = 'an assistant waits for your Ctrl+Enter'; return u; }
+  if (ts.some(t => t.pending)) { const u = el('u'); u.title = 'handed over; no assistant took it yet'; return u; }
+  return null;
+};
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
 // the list of groups at the left (Alt+s hides or shows it); the choice is kept in the browser
@@ -286,7 +294,8 @@ function groupRow(g, cur) {
   const b = newsOf(mine);
   row.append(el('span', 'sp'));
   if (b) row.append(b);
-  if (mine.some(t => t.waiting || t.pending)) row.append(el('u'));
+  const lit = light(mine);
+  if (lit) row.append(lit);
   row.append(el('span', 'n', mine.length));
   row.title = g.label + ': ' + mine.map(t => t.name).join(', ');
   row.onclick = () => { if (!cur) showGroup(g.id); };
@@ -317,6 +326,8 @@ function draw() {
     // a page shown live, with its scripts running
     if (t.live) tab.append(t.id === active ? el('i', '', 'live') : el('i', 'dot'));
     tab.append(el('span', 'nm', t.name));
+    const lit = light([t]);
+    if (lit) tab.append(lit);
     const b = newsOf([t]);
     if (b) tab.append(b);
     if (tabs.length > 1) {

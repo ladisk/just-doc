@@ -151,8 +151,10 @@ opened without a terminal form the group `other`. The row of tabs at the top
 has the tabs of the shown group only; the × on a tab closes it, as `Ctrl+w`
 does. With several groups a list at the left of the window has one row per
 group: its name, the machine of a group of another machine, the number of new
-replies of its tabs, an orange dot when a `--wait` waits or a `Ctrl+Enter` was
-not taken yet, and its tab count. The groups keep their order. The shown group
+replies of its tabs, a light and its tab count. The light is green while an
+assistant's `--wait` waits for your `Ctrl+Enter` in one of its tabs, and orange
+when you handed comments over and no `--wait` took them yet; the tab itself
+carries the same light. The groups keep their order. The shown group
 has a lighter row with a blue bar at its left. `Alt+s` hides or shows the list;
 the window keeps the choice, and with the list hidden the name of the shown
 group is in front of its tabs. Drag the right edge of the list to change its
@@ -542,7 +544,7 @@ file again to make the PDF again.
 
 `just-doc page.html --live` shows an HTML page as it is, with its scripts
 running, as a tab of the just-doc window: a Plotly plot zooms, a three.js model
-turns. The tab carries a green `live` mark, a green dot while another tab is
+turns. The tab carries a blue `live` mark, a grey dot while another tab is
 shown, and the tab bar shows also when the live page is the only tab. Its comments are kept apart from those of the
 PDF of the same file (see "Comments on a live page"); without `--live` the
 same file is printed to a PDF for commenting as before, and both can be open

@@ -59,6 +59,7 @@ import queue
 import os
 import posixpath
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -1215,8 +1216,12 @@ class Tabs:
             self.changed.notify_all()
             return self.waiting.get(key, 0) > 0
 
-    def wait(self, key, seconds):
-        """Wait for a Ctrl+Enter that no --wait has seen yet; False when none came in time."""
+    def wait(self, key, seconds, gone=lambda: False):
+        """Wait for a Ctrl+Enter that no --wait has seen yet; False when none came in time.
+
+        ``gone`` tells whether the --wait went away (its command was stopped); it is
+        asked every second, so the window stops showing it as waiting.
+        """
         end = time.monotonic() + seconds
         with self.changed:
             if not self.listens(key):
@@ -1228,9 +1233,9 @@ class Tabs:
             try:
                 while self.handed.get(key, 0) <= self.taken.get(key, 0):
                     left = end - time.monotonic()
-                    if left <= 0 or key not in self.docs:
+                    if left <= 0 or key not in self.docs or gone():
                         return False
-                    self.changed.wait(left)
+                    self.changed.wait(min(left, 1.0))
                 self.taken[key] = self.handed[key]
                 return True
             finally:
@@ -1242,6 +1247,9 @@ class Tabs:
     def _relabel_later(self):
         with self.changed:
             self.relabel()
+            # the window takes the light of the tab off when no --wait came back
+            self.version += 1
+            self.changed.notify_all()
 
     def listens(self, key):
         """Whether a --wait waits for the document; it asks again every 25 s, so a short gap counts too."""
@@ -1610,6 +1618,15 @@ def make_handler(tabs):
             self._pass(info, route.lstrip("/"), query, body)
             return True
 
+        def _gone(self):
+            """Whether the client closed its connection (a --wait whose command was stopped)."""
+            try:
+                if not select.select([self.connection], [], [], 0)[0]:
+                    return False
+                return self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                return True
+
         def do_GET(self):
             route, key, doc = self._route()
             if self._remote_pdf(route, key):
@@ -1684,7 +1701,7 @@ def make_handler(tabs):
             elif route == "/api/wait":
                 # answers within half a minute, so the command notices when just-doc is gone
                 seconds = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("s", ["25"])[0]
-                done = tabs.wait(key, min(25.0, float(seconds)))
+                done = tabs.wait(key, min(25.0, float(seconds)), self._gone)
                 if done:
                     # the comments that the --wait prints now: the window shows them as seen
                     mark_seen(doc, key in tabs.live)

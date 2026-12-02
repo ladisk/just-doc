@@ -691,6 +691,110 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
   utimesSync(sceneDoc, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
   check('after a reload the marker is drawn again', !!(await until(() => S(`return d.getElementById('after').textContent.includes('changed') && sc.dataset.state === 'ready' && sc._marks.length === 1 && !!sc.markRect('${sc1?.id}')`), 30000)));
 
+
+  // 9. a slide deck: one slide shown at a time, a click on the right half goes to the next slide.
+  // A has window.jdReveal, B follows the slide number in the address (hashchange).
+  const deck = hook => `<!doctype html><meta charset="utf-8"><title>deck</title>
+<style>body{margin:0;background:#222}#stage{position:absolute;left:50%;top:50%;width:800px;height:450px}
+.slide{position:absolute;inset:0;background:#fff;display:none;padding:40px;box-sizing:border-box;font:24px sans-serif;text-align:right}
+.slide.active{display:block}.note{display:none}</style>
+<div id="stage">
+<section class="slide" id="s1" data-i="0"><h1>Alpha heading words</h1><p class="pt">point at this paragraph</p><div class="note">speaker note one</div></section>
+<section class="slide" id="s2" data-i="1"><h1>Beta heading</h1><p class="pt">beta body text</p></section>
+<section class="slide" id="s3" data-i="2"><h1>Gamma heading</h1><p>gamma words here</p></section>
+</div>
+<script>
+const S=[...document.querySelectorAll('.slide')];let i=+(location.hash.slice(1)||1)-1;
+function show(k){i=Math.max(0,Math.min(S.length-1,k));S.forEach((s,j)=>s.classList.toggle('active',j==i));history.replaceState(null,'','#'+(i+1));}
+function fit(){const s=Math.min(innerWidth/800,innerHeight/450);document.getElementById('stage').style.transform='translate(-50%,-50%) scale('+s+')';}
+addEventListener('keydown',e=>{if(e.key=='ArrowRight')show(i+1);else if(e.key=='ArrowLeft')show(i-1);});
+addEventListener('click',e=>{if(e.clientX>innerWidth/2)show(i+1);else show(i-1);});
+addEventListener('resize',fit);fit();show(i);
+${hook}
+</script>`;
+  const deckA = join(site, 'deckA.html'), deckB = join(site, 'deckB.html');
+  writeFileSync(deckA, deck("window.jdReveal = el => show(S.indexOf(el.closest('.slide')));"));
+  writeFileSync(deckB, deck("addEventListener('hashchange', () => show(+(location.hash.slice(1) || 1) - 1));"));
+  for (const f of [deckA, deckB]) utimesSync(f, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  const fileA = join(site, 'deckA.live.comments.json'), fileB = join(site, 'deckB.live.comments.json');
+  const active = () => ev(`return [...d.querySelectorAll('.slide')].findIndex(s => s.classList.contains('active'))`);
+  // the position of an element of the shown page in the window, for the mouse
+  const inWin = (e, fx = 0.5, fy = 0.5) => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), e = f.contentDocument.querySelector(${JSON.stringify(e)});
+    if (!e) return null; const r = e.getBoundingClientRect(); return [F.left + r.left + r.width * ${fx}, F.top + r.top + r.height * ${fy}]`);
+  const mouse = (type, [x, y], extra = {}) => cmd('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
+  const clickAt = async p => { await mouse('mouseMoved', p, { button: 'none', buttons: 0 }); await mouse('mousePressed', p); await mouse('mouseReleased', p); await sleep(250); };
+  const realKey = async k => { await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: k, text: k, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: k }); await sleep(200); };
+  const pointAt = async e => { const p = await inWin(e); await mouse('mouseMoved', p, { button: 'none', buttons: 0 }); };
+  const selId = () => top(`return document.querySelector('#side .it.on')?.dataset.id || null`);
+  const rowAt = id => top(`const r = document.querySelector('#side .it[data-id="${id}"]')?.getBoundingClientRect(); return r ? [r.left + 30, r.top + 8] : null`);
+
+  run('t8', deckA, '--live');
+  check('deck: the page runs', !!(await until(() => ev(`return d.title === 'deck' && !!d.getElementById('__jd_marks') && d.querySelector('.slide.active')?.id === 's1'`), 15000)));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  // a drag that selects text on the right half of the slide
+  const textBox = await top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), d = f.contentDocument, r = d.createRange();
+    r.selectNodeContents(d.querySelector('#s1 h1')); const b = r.getBoundingClientRect(); return [F.left + b.left, F.top + b.top + b.height / 2, b.width]`);
+  const [h0, h1] = [[textBox[0] + textBox[2] * 0.4, textBox[1]], [textBox[0] + textBox[2] - 2, textBox[1]]];
+  await mouse('mouseMoved', h0, { button: 'none', buttons: 0 }); await mouse('mousePressed', h0);
+  for (let k = 1; k <= 5; k++) await mouse('mouseMoved', [h0[0] + (h1[0] - h0[0]) * k / 5, h0[1]]);
+  await mouse('mouseReleased', h1); await sleep(300);
+  check('deck: a drag that selects text does not change the slide', (await active()) === 0 && !!(await ev(`return w.getSelection().toString().trim()`)), String(await active()));
+  await press('a');
+  await typeIn('T1');
+  const t1 = await until(() => stored(fileA).find(a => a.comment === 'T1'), 5000);
+  check('deck: the selected text is commented', t1?.kind === 'text' && /words/.test(t1.text) && t1.anchor?.id === 's1', JSON.stringify(t1));
+  await press('Escape');
+  await clickAt(await until(() => inWin(`#__jd_hl [data-id="${t1?.id}"]`)));
+  check('deck: a click on a mark selects its comment and does not change the slide', (await active()) === 0 && (await selId()) === t1?.id);
+  await press('Escape');
+  await pointAt('#s1 .pt');
+  await press('a');
+  await typeIn('E1');
+  const e1 = await until(() => stored(fileA).find(a => a.comment === 'E1'), 5000);
+  check('deck: an element comment keeps the element under the mouse', e1?.kind === 'element' && e1.anchor?.tag === 'p' && e1.anchor.id === 's1' && !!e1.anchor.path, JSON.stringify(e1?.anchor));
+  // E1 is selected; on the next slide it is left, and a makes a new comment there
+  await ev(`w.show(1); return 1`);
+  check('deck: a comment left for another slide is no longer selected', !!(await until(async () => (await selId()) === null, 3000)));
+  await pointAt('#s2 .pt');
+  await press('a');
+  await typeIn('E2');
+  const e2 = await until(() => stored(fileA).find(a => a.comment === 'E2'), 5000);
+  check('deck: a on another slide makes a new comment', e2?.anchor?.id === 's2' && stored(fileA).find(a => a.id === e1?.id)?.comment === 'E1', JSON.stringify(stored(fileA).map(a => a.comment)));
+  // a click on a row in the panel shows the slide of the comment (jdReveal); the keys still work after it
+  await clickAt(await rowAt(t1?.id));
+  check('deck: a click on a row shows its slide (jdReveal) and marks it', !!(await until(async () => (await active()) === 0
+    && await ev(`const m = d.querySelector('#__jd_hl [data-id="${t1?.id}"]'); return !!m && m.getBoundingClientRect().width > 0`), 3000)), String(await active()));
+  const selBefore = await selId();
+  await realKey('n');
+  const after = await until(async () => { const s = await selId(); return s && s !== selBefore ? s : null; }, 3000);
+  check('deck: keys work after a click on the panel (n goes on)', !!after);
+  const wantSlide = stored(fileA).find(a => a.id === after)?.anchor?.id;
+  check('deck: n shows the slide of the comment', !!(await until(async () => (await ev(`return d.querySelector('.slide.active').id`)) === wantSlide, 3000)), `${wantSlide} ${await ev(`return d.querySelector('.slide.active').id`)}`);
+  // Ctrl+Enter keeps the words of all slides, not of hidden speaker notes
+  await ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true})); return 1`);
+  const tabA = (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'deckA.html');
+  const wasA = await until(async () => { const r = await fetch(`${base}/api/was?d=${tabA.id}&n=1`); return r.ok ? (await r.json()).text : null; }, 5000);
+  check('deck: the hand-over keeps the words of the hidden slides', /Beta heading/.test(wasA || '') && /gamma words/.test(wasA || '') && !/speaker note/.test(wasA || ''), wasA);
+
+  // B: no jdReveal; the slide number goes to the address
+  run('t9', deckB, '--live');
+  check('deck B: the page runs', !!(await until(() => ev(`return d.title === 'deck' && !!d.getElementById('__jd_marks') && !!d.getElementById('s3') && typeof w.jdReveal === 'undefined'`), 15000)));
+  await ev(`w.show(2); const t = d.querySelector('#s3 p').firstChild, r = d.createRange(); r.setStart(t, 0); r.setEnd(t, 11);
+    w.getSelection().removeAllRanges(); w.getSelection().addRange(r); return 1`);
+  await press('a');
+  await typeIn('G1');
+  const g1 = await until(() => stored(fileB).find(a => a.comment === 'G1'), 5000);
+  check('deck B: the comment on slide 3 is saved', g1?.text === 'gamma words', JSON.stringify(g1));
+  await ev(`w.show(0); return 1`);
+  await until(async () => (await selId()) === null, 3000);
+  await clickAt(await rowAt(g1?.id));
+  check('deck B: a click on a row sets #3 and the deck shows that slide', !!(await until(async () => (await active()) === 2 && (await ev(`return w.location.hash`)) === '#3', 3000)), `${await active()} ${await ev(`return w.location.hash`)}`);
+  // the quoted text is removed: the comment is detached, not put on what stands there now
+  writeFileSync(deckB, readFileSync(deckB, 'utf8').replace('gamma words here', 'something else'));
+  utimesSync(deckB, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+  check('deck B: a comment whose text is gone is detached', !!(await until(() => stored(fileB).find(a => a.id === g1?.id)?.detached === true, 15000)), JSON.stringify(stored(fileB)));
+
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

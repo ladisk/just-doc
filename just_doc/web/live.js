@@ -103,6 +103,14 @@ const LIVE = (() => {
       if (a.kind === 'text') {
         const h = findText(base, an.quote ?? a.text, an.prefix, an.suffix)[0];
         if (h) return { range: toRange(doc, h) };
+        // text that was changed stays on the element with the id; one found below it by its old place only
+        // when it still has some of the words, else it is another element that stands there now
+        if (an.path) {
+          let el = null;
+          try { el = base.querySelector(':scope > ' + an.path); } catch {}
+          return el && alike(el, an.quote ?? a.text) ? { el } : null;
+        }
+        return { el: base };
       }
       let el = base;
       if (an.path) try { el = base.querySelector(':scope > ' + an.path) || base; } catch {}
@@ -112,9 +120,75 @@ const LIVE = (() => {
     if (a.kind === 'element' && (an.id || an.src)) return null;
     const h = findText(doc.body, an.quote ?? a.text, an.prefix, an.suffix)[0];
     if (h) return a.kind === 'text' ? { range: toRange(doc, h) } : { el: elementOf(h.map[h.at][0]) };
-    if (an.selector) try { const el = doc.querySelector(an.selector); if (el) return { el }; } catch {}
+    if (an.selector) try {
+      const el = doc.querySelector(an.selector);
+      if (el && (a.kind !== 'text' || alike(el, an.quote ?? a.text))) return { el };
+    } catch {}
     return null;
   }
+
+  // whether the text of el has at least a third of the words (of three letters or more) of quote
+  function alike(el, quote) {
+    const words = s => new Set((norm(s).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []));
+    const q = words(quote), t = words(el.textContent);
+    if (!q.size) return false;
+    let n = 0;
+    for (const w of q) if (t.has(w)) n++;
+    return n * 3 >= q.size;
+  }
+
+  // ---- slides: a deck shows one slide at a time and hides the others (display: none) ----
+
+  // whether el is a hidden slide: of its siblings of the same tag (two or more, with a class in common
+  // or all without one) exactly one is shown
+  function isSlide(el) {
+    const p = el.parentElement, w = el.ownerDocument.defaultView, shown = x => w.getComputedStyle(x).display !== 'none';
+    if (!p || el === el.ownerDocument.body || shown(el)) return false;
+    const sib = [...p.children].filter(x => x.localName === el.localName);
+    if (sib.length < 2) return false;
+    if (el.classList.length ? ![...el.classList].some(c => sib.every(x => x.classList.contains(c))) : sib.some(x => x.classList.length)) return false;
+    return sib.filter(shown).length === 1;
+  }
+
+  // the hidden slide that el is on; null when el is shown or hidden for another reason
+  function slideOf(el) {
+    const w = el.ownerDocument.defaultView;
+    let slide = null;
+    for (let e = el; e && e.parentElement; e = e.parentElement) {
+      if (w.getComputedStyle(e).display !== 'none') continue;
+      if (!isSlide(e)) return null;
+      slide = e;
+    }
+    return slide;
+  }
+
+  // whether the place of a comment is on the page but not shown (on another slide of a deck)
+  function away(st, a) {
+    const loc = st.where?.[a.id], node = loc && (loc.el || loc.range.startContainer), e = node && elementOf(node);
+    return !!e?.isConnected && !!e.checkVisibility && !e.checkVisibility();
+  }
+
+  // Shows the slide that node is on, when it is hidden: with the page's own window.jdReveal(el), else
+  // with the number of the slide in the address (#3; data-i counts from 0). True when it asked for it.
+  function reveal(st, node) {
+    const w = st.f.contentWindow, e = node && elementOf(node);
+    if (!e?.isConnected || !e.checkVisibility || e.checkVisibility()) return false;
+    if (typeof w.jdReveal === 'function') { try { w.jdReveal(e); } catch (err) { console.warn('jdReveal:', err); } return true; }
+    const s = slideOf(e);
+    if (!s) return false;
+    const i = /^\d+$/.test(s.dataset.i || '') ? +s.dataset.i : [...s.parentElement.children].filter(x => x.localName === s.localName).indexOf(s);
+    // an address of its own: a relative one would be read against the window of just-doc
+    const u = new URL(w.location.href);
+    u.hash = String(i + 1);
+    w.location.replace(u.href);
+    return true;
+  }
+
+  // go: scroll to node, on its slide first when it is hidden; the slide is shown a moment later
+  const goTo = (st, node, then) => {
+    const go = () => { elementOf(node).scrollIntoView({ block: 'center', behavior: 'instant' }); then?.(); draw(); };
+    if (reveal(st, node)) setTimeout(go, 60); else go();
+  };
 
   // ---- storage ----
 
@@ -266,7 +340,8 @@ const LIVE = (() => {
     const win = doc.defaultView, shown = new Map(), blocks = new Map(), words = [];
     const visible = e => {
       let v = shown.get(e);
-      if (v === undefined) { v = !e.checkVisibility || e.checkVisibility(); shown.set(e, v); }
+      // the text of the other slides of a deck counts: it is the page, one slide at a time
+      if (v === undefined) { v = !e.checkVisibility || e.checkVisibility() || !!slideOf(e); shown.set(e, v); }
       return v;
     };
     const blockOf = n => {
@@ -716,6 +791,12 @@ const LIVE = (() => {
   function marks(st) {
     const doc = st.f.contentDocument;
     if (!doc?.documentElement) return;
+    // the selected comment was left for another slide of a deck: it is no longer selected
+    const sa = st.annots.find(a => a.id === st.sel);
+    if (sa && !st.editing) {
+      if (!away(st, sa)) st.selShown = sa.id;
+      else if (st.selShown === sa.id) { st.sel = null; st.selShown = null; setTimeout(draw); }
+    }
     const layer = layerOf(st), hl = layer.querySelector('#__jd_hl'), dots = layer.querySelector('#__jd_dots');
     let html = '', dot = '';
     sceneMarks(st);
@@ -766,13 +847,13 @@ const LIVE = (() => {
         if (!best || score < best.score) best = { a, score };
       }
     }
-    if (best) { if (best.a.id !== st.sel) select(st, best.a.id, false); return; }
+    if (best) { if (best.a.id !== st.sel) select(st, best.a.id, false); return true; }
     // a change: its words, or a point on the mark of removed text
     for (const m of st.changes?.marks || []) {
       if (!changeRects(st, m).some(r => near(r, m.cut ? 3 : 0))) continue;
       const it = navItems(st).find(x => x.marks.includes(m));
       if (it && (it.a ? it.a.id !== st.sel : it.key !== st.item?.key)) goItem(st, it, true);
-      return;
+      return true;
     }
   }
 
@@ -976,7 +1057,7 @@ const LIVE = (() => {
   side.addEventListener('click', e => {
     const it = e.target.closest('.it');
     const st = S[active];
-    if (it && st) select(st, it.dataset.id, true);
+    if (it && st) { select(st, it.dataset.id, true); st.f.contentWindow.focus(); }
   });
 
   // ---- the rows of the changes in the list ----
@@ -1148,11 +1229,9 @@ const LIVE = (() => {
     if (id) markSeen(st, id);
     const loc = st.where?.[id];
     if (scroll && loc) {
-      const e = loc.el || elementOf(loc.range.startContainer);
-      e.scrollIntoView({ block: 'center', behavior: 'instant' });
       // a point of a 3D view that is out of sight is brought into view; one that is seen stays where it is
       const a = st.annots.find(x => x.id === id), sc = a && sceneOf(st, a);
-      if (sc) { sceneMarks(st); sc.reveal(id); }
+      goTo(st, loc.el || loc.range.startContainer, () => { if (sc) { sceneMarks(st); sc.reveal(id); } });
     }
     draw();
   }
@@ -1170,8 +1249,9 @@ const LIVE = (() => {
       return;
     }
     if (st.item && !st.sel) { addFromChange(st); return; }
+    // the selected comment, unless it is on another slide: a is then about what is shown
     const a = st.annots.find(x => x.id === st.sel);
-    if (a) { reply(st, a); return; }
+    if (a && !away(st, a)) { reply(st, a); return; }
     const p = st.pointer;
     let e = p && doc.elementFromPoint(p.x, p.y);
     if (e?.closest('#__jd_marks')) e = null;
@@ -1181,8 +1261,9 @@ const LIVE = (() => {
       const at = sc.pick(p.x, p.y);
       if (at) { const anchor = anchorOf(doc, sc, '', '', ''); anchor.scene = at; newComment(st, 'element', '', anchor); return; }
     }
-    // the element with an id (or data-src) around it: a section, a figure, a plot, which stays when its inside is drawn again
-    const k = e && keyed(e);
+    // in a plot or a drawing: the element with an id (or data-src) around it, which stays when its inside
+    // is drawn again; anything else is the element itself, anchored by the id around it and the path from there
+    const k = e && e.closest('svg, canvas, .js-plotly-plot') && keyed(e);
     if (k && k !== doc.body && k !== doc.documentElement) e = k;
     if (!e || e === doc.body || e === doc.documentElement) { toast('Select text or point at an element with the mouse, then press a', true); return; }
     const rect = e.getBoundingClientRect();
@@ -1285,7 +1366,7 @@ const LIVE = (() => {
       select(st, null, false);
       st.item = it;
       const m = it.marks[0], node = m.ranges?.[0] ? m.ranges[0].startContainer : m.cutAt?.[0];
-      if (!stay && node) elementOf(node).scrollIntoView({ block: 'center', behavior: 'instant' });
+      if (!stay && node) goTo(st, node);
     }
     showNews(st);
     draw();
@@ -1457,7 +1538,18 @@ const LIVE = (() => {
     const w = f.contentWindow;
     w.addEventListener('mousemove', e => st.pointer = { x: e.clientX, y: e.clientY }, true);
     w.addEventListener('resize', () => marks(st));
-    w.addEventListener('click', e => hit(st, e), true);
+    // A click that ends a selection of text (a drag, a double click) or that selects a comment is not
+    // passed on to the page: a deck would go to another slide on it. A link still opens.
+    w.addEventListener('mousedown', e => st.down = { x: e.clientX, y: e.clientY }, true);
+    w.addEventListener('click', e => {
+      const sel = w.getSelection(), d = st.down, drag = d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 3;
+      if ((sel && !sel.isCollapsed && norm(sel.toString()) && (drag || e.detail > 1)) || (hit(st, e) && !e.target.closest?.('a[href]'))) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+      }
+    }, true);
+    // a deck that changed its slide: the marks follow at once
+    for (const t of ['keyup', 'hashchange']) w.addEventListener(t, () => setTimeout(draw, 30));
     // the 3D views: a click on a marker, a changed picture (the card follows its marker), a view that was built
     w.addEventListener('jd-mark', e => { if (e.detail?.id) select(st, e.detail.id, false); });
     w.addEventListener('jd-view', () => marks(st));

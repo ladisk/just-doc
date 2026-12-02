@@ -462,6 +462,15 @@ Answer and close comments as in steps 3 and 4, with --live:
 
 The rules of --wait above hold here too: keep one running while the author
 works on the page.
+
+A deck of slides (one shown at a time, the others display: none): when the
+author picks a comment on another slide, just-doc shows that slide. Define
+window.jdReveal = el => { ... } in the deck to show the slide that holds el;
+without it just-doc sets the address to #N (N: the slide, counted from 1, or
+data-i + 1) and the deck must follow the hashchange event. If a click moves to
+the next slide, do not move on a click that ends a text selection (a drag, or
+window.getSelection().isCollapsed is false): the author selects text to
+comment on it.
 """
 BROWSERS = ("chromium", "brave", "google-chrome-stable", "google-chrome", "chromium-browser")
 

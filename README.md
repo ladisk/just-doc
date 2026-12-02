@@ -853,12 +853,24 @@ file is never written to: the anchor finds the place again when the page is
 loaded. A comment is placed by `id` (the id, or the `data-src`, of the element
 or of its nearest ancestor that has one; for text the quote is searched inside
 it), then by the quote with the text before and after it, then by the CSS
-`selector`. A comment on an element is put on the nearest element with an id
-or `data-src` around the mouse. A comment that cannot be placed stays in the
+`selector` (for an element only: text whose quote is gone is not put on
+another element). A comment on an element is put on the element under the
+mouse, found again by the nearest element with an id or `data-src` around it
+and the `path` from there; in a plot or a drawing (`svg`, `canvas`) it is put on
+that element with an id itself. A comment that cannot be placed stays in the
 list, marked `detached`, and is never dropped. So give sections, figures and
 plots an `id`, and where it helps `data-src="plots.py:120"` for the code that
 makes them; then a comment stays in place when the page is rewritten, and the
 assistant knows where to change it.
+
+A slide deck, which shows one slide at a time and hides the others, works too.
+`n`, `p` and a click on a row show the slide of the comment: through the
+page's own `window.jdReveal(el)` if it has one, else by setting the address
+to `#N`, the number of the slide. A comment you leave for another slide is no
+longer selected, so `a` there makes a new one. A click that ends a text
+selection, or that selects a comment, is not passed on to the page, so the
+deck does not go to another slide on it. What changed (`m`) and the hand-over
+compare the text of all slides.
 
 The hand-over times (`/api/rounds`) are those of the `Ctrl` `Enter` presses,
 kept in `page.answers.json`.

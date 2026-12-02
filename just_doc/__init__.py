@@ -431,7 +431,12 @@ stays on the model while it turns, and selecting the comment turns the view
 to it only when the point is out of sight. Give sections, figures, plots and
 models an id, and where it helps data-src="FILE:LINE" for the code that makes
 them; a comment is anchored to the nearest element with an id (or data-src),
-so it stays in place when you change the page. Without --json, --wait and --read print the
+so it stays in place when you change the page. Keep these ids when you change
+the page: an element that replaces one with comments gets the same id. When
+an id has to change, add data-jd-was="old-id" to the element where its
+comments belong now (several old ids separated by spaces); just-doc looks for
+it when the old id is gone. Do not add empty elements for this: an area or a
+pin is placed relative to the box of the element. Without --json, --wait and --read print the
 open comments, then the answers:
 
        [2] #fig-psd  plots.py:120
@@ -445,7 +450,12 @@ open comments, then the answers:
        answers (round 1, 2026-11-25T10:31:07.512Z):
        {"variant": "B", "damping": true, "notes": "clamp must not scratch"}
 
-"text:" instead of "element:" is a selected text. A line with "part: ... at (x, y, z)"
+"text:" instead of "element:" is a selected text. "area:" is a part of the
+element the author drew a frame round (key r), "pin:" a point the author
+clicked in it: "from (10%, 20%) to (60%, 80%) of its box" or "at (30%, 50%)"
+are fractions of the width and height of the element's box, from its top-left
+corner (--json: anchor.rect = [x0, y0, x1, y1] and anchor.at = [x, y]). Look at
+what the page shows there: the part of a figure, a plot or a slide. A line with "part: ... at (x, y, z)"
 is a point on the surface of the model in the <jd-scene> with that id: the part
 by its name in the list and the point in the units of the model files (the
 unit is the one in the config); "normal" is the direction the surface faces.
@@ -467,10 +477,9 @@ A deck of slides (one shown at a time, the others display: none): when the
 author picks a comment on another slide, just-doc shows that slide. Define
 window.jdReveal = el => { ... } in the deck to show the slide that holds el;
 without it just-doc sets the address to #N (N: the slide, counted from 1, or
-data-i + 1) and the deck must follow the hashchange event. If a click moves to
-the next slide, do not move on a click that ends a text selection (a drag, or
-window.getSelection().isCollapsed is false): the author selects text to
-comment on it.
+data-i + 1) and the deck must follow the hashchange event. Change slides
+with keys only (arrows, Page Up / Page Down, space), never on a click: clicks
+are for selecting text and comments.
 """
 BROWSERS = ("chromium", "brave", "google-chrome-stable", "google-chrome", "chromium-browser")
 
@@ -2825,6 +2834,18 @@ def read_live(doc, as_json, only_open=False):
         where += "  (done)" if a.get("done") else "" if a["open"] or only_open else "  (answered)"
         kind = "element:" if a.get("kind") == "element" else "text:"
         text = a.get("text") or "(no text inside)"
+        anchor = a.get("anchor") or {}
+        if a.get("kind") in ("area", "pin"):
+            pct = lambda v: f"{float(v):.0%}"
+            box = f"<{anchor.get('tag') or 'element'}>"
+            if a["kind"] == "area":
+                x0, y0, x1, y1 = (anchor.get("rect") or [0, 0, 1, 1])[:4]
+                kind, text = "area:", f"on {box}, from ({pct(x0)}, {pct(y0)}) to ({pct(x1)}, {pct(y1)}) of its box"
+            else:
+                x, y = (anchor.get("at") or [0.5, 0.5])[:2]
+                kind, text = "pin:", f"on {box}, at ({pct(x)}, {pct(y)}) of its box"
+            if a.get("text"):
+                text += f"; its text: {a['text']}"
         if a.get("change") is not None and not a.get("text"):
             kind, text = "removed:", a["change"]
         scene = (a.get("anchor") or {}).get("scene")

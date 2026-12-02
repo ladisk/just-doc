@@ -137,7 +137,7 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
 
   const ran = await until(() => ev(`return w.threeOK && !!d.querySelector('#plot .main-svg') && d.getElementById('v')?.textContent`), 20000);
   check('page runs: Plotly plot drawn, three.js and OrbitControls imported, relative script loaded', ran === 'v1', String(ran));
-  check('the tab bar shows the live mark', !!(await top(`const t=document.querySelector('.tab.on i'); return t && t.textContent==='live' && t.offsetParent!==null`)));
+  check('the tab bar shows the live mark', !!(await top(`const t=document.querySelector('.tab.on i'); return t && t.textContent==='html' && !t.classList.contains('doc') && t.offsetParent!==null`)));
 
   // /_lib/three/touchpad.js: touchpad wheel events on an OrbitControls view (no WebGL needed)
   const pad = await ev(`return (async () => {
@@ -502,9 +502,8 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
   const ids = Object.fromEntries((await (await fetch(base + '/api/tabs')).json()).tabs.map(t => [t.name, t.id]));
   check('three live tabs', Object.keys(ids).length === 3, JSON.stringify(ids));
   // the bar shows the tabs of the shown group (t2: c.html) and one row in the list for the other (t1: two tabs)
-  check('the shown live tab has the live mark, the others of its group a dot', !!(await until(() => top(
-    `const t = [...document.querySelectorAll('.tab')]; return t.filter(x => x.classList.contains('on')).length === 1 && t.filter(x => x.classList.contains('on')).every(x => x.querySelector('i')?.textContent === 'live')
-      && t.filter(x => !x.classList.contains('on')).every(x => x.querySelector('i.dot') && !x.querySelector('i').textContent)
+  check('every live tab has the HTML mark, blue', !!(await until(() => top(
+    `const t = [...document.querySelectorAll('.tab')]; return t.filter(x => x.classList.contains('on')).length === 1 && t.every(x => x.querySelector('i')?.textContent === 'html' && !x.querySelector('i.doc'))
       && !!document.querySelector('.grow.cur') && document.querySelector('.grow:not(.cur) .n')?.textContent === '2'`), 5000)));
   // no hyprctl on the PATH, so no real window is raised
   const hc = term => spawnSync(venv, ['--hc-terminal', term, '--port', String(SP)],
@@ -514,7 +513,7 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
   let h = hc('t1');
   check('--hc-terminal t1 succeeds', h.status === 0, h.stderr || h.stdout);
   check('--hc-terminal t1 selects the document opened last from t1', await focus() === ids['b.html']);
-  check('the window shows that tab', !!(await until(() => top(`return document.querySelector('.tab.on')?.textContent.includes('b.html')`), 5000)));
+  check('the window shows that tab', !!(await until(() => top(`return document.querySelector('.tab.on')?.dataset.name === 'b.html'`), 5000)));
   writeFileSync(doc, page('v3'));
   h = hc('t1');
   check('--hc-terminal t1 then selects the document changed last', h.status === 0 && await focus() === ids['page.html']);
@@ -562,7 +561,7 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
   const rran = await until(() => ev(`return w.threeOK && !!d.querySelector('#plot .main-svg') && d.getElementById('v')?.textContent`), 20000);
   check('remote page runs through the forward (/_lib/, relative script)', rran === 'r1', String(rran));
   check('the remote tab shows the machine and the live mark',
-    !!(await top(`const t=document.querySelector('.tab.on'); return t && t.textContent.includes('fake: remote.html') && t.querySelector('i')?.textContent==='live'`)));
+    !!(await top(`const t=document.querySelector('.tab.on'); return t && t.dataset.name === 'fake: remote.html' && t.querySelector('.nm')?.textContent === 'fake: remote' && t.querySelector('i')?.textContent==='html'`)));
   await ev(`w.marker = 1; return 1`);
   writeFileSync(rdoc, page('r2'));
   utimesSync(rdoc, new Date(Date.now() - 5000), new Date(Date.now() - 5000));
@@ -740,8 +739,17 @@ ${hook}
   for (let k = 1; k <= 5; k++) await mouse('mouseMoved', [h0[0] + (h1[0] - h0[0]) * k / 5, h0[1]]);
   await mouse('mouseReleased', h1); await sleep(300);
   check('deck: a drag that selects text does not change the slide', (await active()) === 0 && !!(await ev(`return w.getSelection().toString().trim()`)), String(await active()));
-  await press('a');
-  await typeIn('T1');
+  // the keyboard and the mouse of a person: a puts the keyboard in the field, a click in the field stays there
+  await realKey('a');
+  check('deck: a puts the keyboard in the comment field', !!(await until(() => ev(`return d.activeElement?.id === 'ed' && d.hasFocus()`), 3000)));
+  await ev(`w.reached = 0; for (const t of ['mousedown', 'mouseup', 'click']) w.addEventListener(t, () => w.reached++); return 1`);
+  await clickAt(await inWin('#ed', 0.8, 0.5));
+  check('deck: a click in the comment field does not reach the page, does not change the slide and keeps the field', (await active()) === 0
+    && await ev(`return w.reached === 0 && d.activeElement?.id === 'ed'`), `${await active()} ${await ev(`return w.reached`)}`);
+  await cmd('Input.insertText', { text: 'T1' });
+  check('deck: what is typed after a drag and a lands in the field', (await ev(`return d.getElementById('ed')?.value`)) === 'T1');
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   const t1 = await until(() => stored(fileA).find(a => a.comment === 'T1'), 5000);
   check('deck: the selected text is commented', t1?.kind === 'text' && /words/.test(t1.text) && t1.anchor?.id === 's1', JSON.stringify(t1));
   await press('Escape');
@@ -794,6 +802,130 @@ ${hook}
   writeFileSync(deckB, readFileSync(deckB, 'utf8').replace('gamma words here', 'something else'));
   utimesSync(deckB, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
   check('deck B: a comment whose text is gone is detached', !!(await until(() => stored(fileB).find(a => a.id === g1?.id)?.detached === true, 15000)), JSON.stringify(stored(fileB)));
+
+
+  // 10. r: an area or a pin, drawn with the mouse
+  const areaDoc = join(site, 'area.html'), fileR = join(site, 'area.live.comments.json');
+  const areaPage = v => `<!doctype html><meta charset="utf-8"><title>area</title><style>body{margin:20px;font:16px sans-serif}
+#fig{width:60%;height:300px;background:linear-gradient(90deg,#cde,#fdc);position:relative}#fig div{position:absolute;left:10%;top:10%;width:30%;height:30%;background:#9bd}</style>
+<h1>${v}</h1><div id="fig"><div></div></div><p id="txt">Some text under the figure.</p>`;
+  writeFileSync(areaDoc, areaPage('a1'));
+  utimesSync(areaDoc, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  run('t10', areaDoc, '--live');
+  check('r: the page runs', !!(await until(() => ev(`return d.title === 'area' && !!d.getElementById('__jd_marks')`), 15000)));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await realKey('r');
+  check('r shows the drawing layer with a crosshair', await ev(`const o = d.getElementById('__jd_draw'); return !!o && w.getComputedStyle(o).cursor === 'crosshair'`));
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(200);
+  check('Esc leaves the drawing', !(await ev(`return !!d.getElementById('__jd_draw')`)));
+  // the frame of an element in the window, and a drag from one fraction of it to another
+  const boxOf = q => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), r = f.contentDocument.querySelector(${JSON.stringify(q)}).getBoundingClientRect();
+    return [F.left + r.left, F.top + r.top, r.width, r.height]`);
+  const dragIn = async (q, [fx0, fy0], [fx1, fy1]) => {
+    const [x, y, wd, ht] = await boxOf(q), a = [x + fx0 * wd, y + fy0 * ht], b = [x + fx1 * wd, y + fy1 * ht];
+    await mouse('mouseMoved', a, { button: 'none', buttons: 0 }); await mouse('mousePressed', a);
+    for (let k = 1; k <= 6; k++) await mouse('mouseMoved', [a[0] + (b[0] - a[0]) * k / 6, a[1] + (b[1] - a[1]) * k / 6]);
+    await mouse('mouseReleased', b); await sleep(300);
+  };
+  const typeReal = async text => {
+    await until(() => ev(`return d.activeElement?.id === 'ed'`), 3000);
+    await cmd('Input.insertText', { text });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  };
+  // a drag that selects text, then a: the field has the keyboard and what is typed lands in it
+  {
+    const tb = await top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), r = f.contentDocument.createRange();
+      r.selectNodeContents(f.contentDocument.getElementById('txt')); const b = r.getBoundingClientRect(); return [F.left + b.left, F.top + b.top + b.height / 2, b.width]`);
+    const p0 = [tb[0] + 2, tb[1]], p1 = [tb[0] + tb[2] * 0.5, tb[1]];
+    await mouse('mouseMoved', p0, { button: 'none', buttons: 0 }); await mouse('mousePressed', p0);
+    for (let k = 1; k <= 5; k++) await mouse('mouseMoved', [p0[0] + (p1[0] - p0[0]) * k / 5, p0[1]]);
+    await mouse('mouseReleased', p1); await sleep(200);
+    const picked = await ev(`return w.getSelection().toString()`);
+    await realKey('a');
+    await cmd('Input.insertText', { text: 'typed after a drag' });
+    check('a after a drag-selection puts the keyboard in the field, and typing lands there', !!picked
+      && !!(await until(() => ev(`return d.activeElement?.id === 'ed' && d.hasFocus() && d.getElementById('ed').value === 'typed after a drag'`), 2000)), picked);
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const tc = await until(() => stored(fileR).find(x => x.comment === 'typed after a drag'), 5000);
+    check('the comment on the selected text is saved', tc?.kind === 'text' && tc.text === picked.trim().replace(/\s+/g, ' '), JSON.stringify(tc));
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(200);
+  }
+  const near2 = (a, b, tol = 0.02) => !!a && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol);
+  await realKey('r');
+  await dragIn('#fig div', [0.2, 0.3], [0.7, 0.8]);
+  await typeReal('this corner');
+  const ar = await until(() => stored(fileR).find(x => x.comment === 'this corner'), 5000);
+  // the inner div has no id: the anchor is #fig with the path to it; the area is in fractions of the inner div
+  check('r and a drag make an area comment on the smallest element that holds it', ar?.kind === 'area' && ar.anchor?.id === 'fig' && ar.anchor.tag === 'div'
+    && !!ar.anchor.path && near2(ar.anchor.rect, [0.2, 0.3, 0.7, 0.8]), JSON.stringify(ar));
+  // where the mark of an area should be, in the page, against where it is
+  const areaAt = (id, q, rect) => ev(`const m = d.querySelector('#__jd_hl [data-id="${id}"]'), e = d.querySelector(${JSON.stringify(q)}); if (!m || !e) return null;
+    const a = m.getBoundingClientRect(), b = e.getBoundingClientRect(), [x0, y0, x1, y1] = ${JSON.stringify(rect)};
+    return m.classList.contains('a') && Math.abs(a.left - (b.left + x0 * b.width)) < 2 && Math.abs(a.top - (b.top + y0 * b.height)) < 2
+      && Math.abs(a.width - (x1 - x0) * b.width) < 2 && Math.abs(a.height - (y1 - y0) * b.height) < 2`);
+  check('the area is drawn as a frame at its place', !!(await until(() => areaAt(ar?.id, '#fig div', ar?.anchor?.rect), 3000)));
+  await shot('9-area.png');
+  await realKey('r');
+  const [fx, fy, fw, fh] = await boxOf('#fig');
+  await clickAt([fx + 0.8 * fw, fy + 0.6 * fh]);
+  await typeReal('a pin here');
+  const pn = await until(() => stored(fileR).find(x => x.comment === 'a pin here'), 5000);
+  check('r and a click make a pin on the element under it', pn?.kind === 'pin' && pn.anchor?.id === 'fig' && near2(pn.anchor.at, [0.8, 0.6]), JSON.stringify(pn));
+  const pinAt = id => ev(`const m = d.querySelector('#__jd_dots [data-id="${id}"]'), b = d.getElementById('fig').getBoundingClientRect(); if (!m) return null;
+    const r = m.getBoundingClientRect(); return Math.abs(r.left + r.width / 2 - (b.left + 0.8 * b.width)) < 3 && Math.abs(r.top + r.height / 2 - (b.top + 0.6 * b.height)) < 3`);
+  check('the pin is drawn at its point', !!(await until(() => pinAt(pn?.id), 3000)));
+  check('the area and the pin are listed in the panel', await top(`return /area/.test(document.querySelector('.it[data-id="${ar?.id}"]')?.textContent) && /pin/.test(document.querySelector('.it[data-id="${pn?.id}"]')?.textContent)`));
+  const rdA = run('t10', areaDoc, '--live', '--read');
+  check('--live --read says area on and pin on', /area: +on <div>, from \((19|20|21)%, (29|30|31)%\) to \((69|70|71)%, (79|80|81)%\)/.test(rdA.stdout) && /pin: +on <div>, at \(80%, 60%\)/.test(rdA.stdout), rdA.stdout);
+  // a narrower window and the page loaded again: both are found at the same place of their elements
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 1000, height: 760, deviceScaleFactor: 1, mobile: false });
+  writeFileSync(areaDoc, areaPage('a2'));
+  utimesSync(areaDoc, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+  check('after a resize and a reload the area and the pin are at the same place', !!(await until(async () => (await ev(`return d.querySelector('h1').textContent`)) === 'a2'
+    && await areaAt(ar?.id, '#fig div', ar?.anchor?.rect) && await pinAt(pn?.id), 15000)));
+  await shot('10-area-reloaded.png');
+  await cmd('Emulation.clearDeviceMetricsOverride');
+  // d deletes the pin
+  const pinXY = await top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), m = f.contentDocument.querySelector('#__jd_dots [data-id="${pn?.id}"]');
+    if (!m) return null; const r = m.getBoundingClientRect(); return [F.left + r.left + r.width / 2, F.top + r.top + r.height / 2]`);
+  if (pinXY) await clickAt(pinXY);
+  const pinSel = await selId();
+  await realKey('d');
+  check('a click selects the pin and d deletes it', pinSel === pn?.id && !!(await until(() => !stored(fileR).some(x => x.id === pn?.id), 5000)));
+  // the id changed, the new element says data-jd-was="fig": the area stays on it, at the same place
+  writeFileSync(areaDoc, areaPage('a4').replaceAll('#fig', '#figure2').replace('<div id="fig">', '<div id="figure2" data-jd-was="fig">'));
+  utimesSync(areaDoc, new Date(Date.now() - 1500), new Date(Date.now() - 1500));
+  check('an id changed with data-jd-was: the area stays at its place', !!(await until(async () => (await ev(`return d.querySelector('h1').textContent`)) === 'a4'
+    && await areaAt(ar?.id, '#figure2 div', ar?.anchor?.rect) && stored(fileR).find(x => x.id === ar?.id)?.detached !== true, 15000)));
+  // the element of the area removed: detached
+  writeFileSync(areaDoc, areaPage('a3').replace('<div id="fig"><div></div></div>', ''));
+  utimesSync(areaDoc, new Date(Date.now() - 1000), new Date(Date.now() - 1000));
+  check('an area whose element is gone is detached', !!(await until(() => stored(fileR).find(x => x.id === ar?.id)?.detached === true, 15000)));
+
+  // an area on a slide of a deck: hidden on another slide, shown again with its slide
+  run('t8', deckA, '--live');
+  await until(() => ev(`return d.title === 'deck'`), 10000);
+  await ev(`w.show(1); return 1`);
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await sleep(300);
+  await realKey('r');
+  await dragIn('#s2 .pt', [0.6, 0.1], [0.95, 0.9]);
+  check('deck: drawing an area does not change the slide', (await active()) === 1, String(await active()));
+  await typeReal('slide area');
+  const sa = await until(() => stored(fileA).find(x => x.comment === 'slide area'), 5000);
+  check('deck: the area is anchored in its slide', sa?.kind === 'area' && sa.anchor?.id === 's2', JSON.stringify(sa));
+  check('deck: the area is drawn on its slide', !!(await until(() => areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
+  await ev(`w.show(0); return 1`);
+  check('deck: on another slide the area is not drawn', !!(await until(() => ev(`return !d.querySelector('#__jd_hl [data-id="${sa?.id}"]')`), 3000)));
+  await clickAt(await rowAt(sa?.id));
+  check('deck: a click on its row shows its slide and the area', !!(await until(async () => (await active()) === 1 && await areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
+  await shot('11-deck-area.png');
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {

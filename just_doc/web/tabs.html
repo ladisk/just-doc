@@ -53,8 +53,8 @@
   .tab .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tab i { flex: none; font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
            line-height: 15px; padding: 0 5px; border-radius: 3px; background: rgba(47, 123, 255, .2); color: #79a8ff; }
-  /* a live tab that is not shown: a dot in place of the "live" mark */
-  .tab i.dot { width: 6px; height: 6px; padding: 0; border-radius: 50%; background: #5b6470; }
+  /* the kind of document in front of its name: a live page blue, a PDF or Markdown grey */
+  .tab i.doc { background: #34373c; color: #aeb3ba; }
   .tab .x { flex: none; width: 16px; height: 16px; line-height: 15px; text-align: center; border-radius: 3px; font-size: 14px;
             color: #9a9fa7; visibility: hidden; }
   .tab:hover .x, .tab.on .x { visibility: visible; }
@@ -167,13 +167,14 @@
 <div id="grip" title="drag to change the width, double-click for the default"></div>
 <div id="tabs"></div>
 <div id="toast"></div>
-<div id="foot"><span id="mode">normal</span><span id="fhint"></span><span id="fchg"></span><span id="fkeys"><kbd>a</kbd> comment/reply &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>D</kbd> done ones &nbsp;<kbd>C</kbd> marks &nbsp;<kbd>m</kbd>/<kbd>M</kbd> changes &nbsp;<kbd>gb</kbd> as it was &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>d</kbd> delete &nbsp;<kbd>u</kbd> undo &nbsp;<kbd>c</kbd> list &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>H</kbd>/<kbd>L</kbd> tab &nbsp;<kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> group &nbsp;<kbd>Alt</kbd>+<kbd>s</kbd> groups &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
+<div id="foot"><span id="mode">normal</span><span id="fhint"></span><span id="fchg"></span><span id="fkeys"><kbd>a</kbd> comment/reply &nbsp;<kbd>r</kbd> area/pin &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>D</kbd> done ones &nbsp;<kbd>C</kbd> marks &nbsp;<kbd>m</kbd>/<kbd>M</kbd> changes &nbsp;<kbd>gb</kbd> as it was &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>d</kbd> delete &nbsp;<kbd>u</kbd> undo &nbsp;<kbd>c</kbd> list &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>H</kbd>/<kbd>L</kbd> tab &nbsp;<kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> group &nbsp;<kbd>Alt</kbd>+<kbd>s</kbd> groups &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
 <div id="hist"><h1>History <small>j / k move · Enter shows the round in the window · Esc closes</small></h1><div id="histlist"></div></div>
 <div id="help"><div class="card">
   <h2>Keys of a live page — <kbd>/</kbd> filters, <kbd>?</kbd> or <kbd>Esc</kbd> closes</h2>
   <input id="hq" type="text" spellcheck="false" placeholder="/ filter: type a key or a word">
   <table>
     <tr><td><kbd>a</kbd></td><td>comment on the selected text or on the element under the pointer; on a selected comment: reply</td></tr>
+    <tr><td><kbd>r</kbd></td><td>draw an area and comment on it; click instead of drag: a pin at that point; <kbd>Esc</kbd> cancels</td></tr>
     <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>next / previous comment in the list; done ones are skipped unless <kbd>D</kbd> shows them</td></tr>
     <tr><td><kbd>x</kbd></td><td>mark the comment done; <kbd>x</kbd> again opens it</td></tr>
     <tr><td><kbd>za</kbd></td><td>open or close the row of the comment in the list; <kbd>zR</kbd> / <kbd>zM</kbd> open / close all rows</td></tr>
@@ -323,9 +324,12 @@ function draw() {
   }
   for (const t of several ? inGroup(curId) : tabs) {
     const tab = el('div', 'tab' + (t.id === active ? ' on' : ''));
-    // a page shown live, with its scripts running
-    if (t.live) tab.append(t.id === active ? el('i', '', 'live') : el('i', 'dot'));
-    tab.append(el('span', 'nm', t.name));
+    tab.dataset.name = t.name;
+    // the kind of document (HTML, PDF, MD) in front of its name, which is shown without the extension;
+    // a page shown live, with its scripts running, has it blue
+    const ext = /\.([A-Za-z0-9]{1,5})$/.exec(t.path || t.name)?.[1] || '';
+    if (ext) tab.append(el('i', t.live ? '' : 'doc', ext.toLowerCase() === 'markdown' ? 'md' : ext));
+    tab.append(el('span', 'nm', ext ? t.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : t.name));
     const lit = light([t]);
     if (lit) tab.append(lit);
     const b = newsOf([t]);

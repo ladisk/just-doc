@@ -95,9 +95,11 @@ const LIVE = (() => {
   // where a comment is now: a text range or an element, or null when it cannot be placed
   function locate(doc, a) {
     const an = a.anchor || {};
-    let base = null;
+    let base = null, was = false;
     try {
       base = an.id ? doc.getElementById(an.id) : an.src ? doc.querySelector(`[data-src="${CSS.escape(an.src)}"]`) : null;
+      // the id was changed: the element that says data-jd-was="old-id" (a list, separated by spaces) takes over
+      if (!base && an.id) was = !!(base = doc.querySelector(`[data-jd-was~="${CSS.escape(an.id)}"]`));
     } catch {}
     if (base) {
       if (a.kind === 'text') {
@@ -108,7 +110,7 @@ const LIVE = (() => {
         if (an.path) {
           let el = null;
           try { el = base.querySelector(':scope > ' + an.path); } catch {}
-          return el && alike(el, an.quote ?? a.text) ? { el } : null;
+          return el && alike(el, an.quote ?? a.text) ? { el } : was ? { el: base } : null;
         }
         return { el: base };
       }
@@ -117,7 +119,7 @@ const LIVE = (() => {
       return { el };
     }
     // an element with an id (or data-src) that is gone was removed: its text elsewhere is another element
-    if (a.kind === 'element' && (an.id || an.src)) return null;
+    if (a.kind !== 'text' && (an.id || an.src)) return null;
     const h = findText(doc.body, an.quote ?? a.text, an.prefix, an.suffix)[0];
     if (h) return a.kind === 'text' ? { range: toRange(doc, h) } : { el: elementOf(h.map[h.at][0]) };
     if (an.selector) try {
@@ -698,6 +700,11 @@ const LIVE = (() => {
     #__jd_dots .dot { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #f08000; border: 2px solid #fff;
                       box-shadow: 0 0 3px #000; box-sizing: border-box; }
     #__jd_dots .dot.on { background: #d00000; }
+    #__jd_hl .a { border: 2px dashed #f08000; background: rgba(255, 179, 71, .1); border-radius: 2px; }
+    #__jd_dots .dot.pin { width: 14px; height: 14px; }
+    #__jd_dots .dot.done:not(.on), #__jd_hl .a.done:not(.on) { opacity: .3; }
+    #__jd_draw { position: fixed; inset: 0; pointer-events: auto; cursor: crosshair; z-index: 2147483647; background: rgba(47, 123, 255, .04); }
+    #__jd_draw .band { position: fixed; border: 2px dashed #2f7bff; background: rgba(47, 123, 255, .12); display: none; }
     #__jd_card .link { position: absolute; background: #2f7bff; border-radius: 2px; pointer-events: none; }
     #__jd_card .card, #__jd_card .card * { all: revert; box-sizing: border-box; }
     #__jd_card .card { position: absolute; display: block; pointer-events: auto; width: max-content; max-width: 460px;
@@ -781,6 +788,17 @@ const LIVE = (() => {
     // a point of a 3D view: the marker, where it is on the screen
     const m = pinned(st, a)?.markRect(a.id);
     if (m) return [{ l: m.left + w.scrollX, t: m.top + w.scrollY, w: m.width, h: m.height }];
+    // an area: its part of the element's box; a pin: a small square round its point
+    if (loc.el && (a.kind === 'area' || a.kind === 'pin')) {
+      const r = loc.el.getBoundingClientRect();
+      if (!r.width && !r.height) return [];
+      if (a.kind === 'pin') {
+        const [fx, fy] = a.anchor?.at || [0.5, 0.5];
+        return [{ l: r.left + fx * r.width - 7 + w.scrollX, t: r.top + fy * r.height - 7 + w.scrollY, w: 14, h: 14 }];
+      }
+      const [x0, y0, x1, y1] = a.anchor?.rect || [0, 0, 1, 1];
+      return [{ l: r.left + x0 * r.width + w.scrollX, t: r.top + y0 * r.height + w.scrollY, w: (x1 - x0) * r.width, h: (y1 - y0) * r.height }];
+    }
     return [...(loc.range ? loc.range.getClientRects() : [loc.el.getBoundingClientRect()])]
       .filter(r => r.width > 0 || r.height > 0).map(r => ({ l: r.left + w.scrollX, t: r.top + w.scrollY, w: r.width, h: r.height }));
   }
@@ -805,14 +823,19 @@ const LIVE = (() => {
       const rects = rectsOf(st, a);
       if (!rects.length) continue;
       const loc = st.where[a.id], on = a.id === st.sel;
-      const cls = (loc.range ? 't ' : 'e ') + (a.comment ? 'c ' : '') + (a.done ? 'done ' : '') + (on ? 'on' : '');
+      if (a.kind === 'pin') {
+        const r = rects[0];
+        dot += `<div class="dot pin${on ? ' on' : ''}${a.done ? ' done' : ''}" data-id="${esc(a.id)}" style="left:${r.l}px;top:${r.t}px"></div>`;
+        continue;
+      }
+      const cls = (loc.range ? 't ' : a.kind === 'area' ? 'a ' : 'e ') + (a.comment ? 'c ' : '') + (a.done ? 'done ' : '') + (on ? 'on' : '');
       rects.forEach((r, i) => {
         // an element is outlined just outside its own edge
-        const g = loc.range ? r : { l: r.l - 2, t: r.t - 2, w: r.w + 4, h: r.h + 4 };
+        const g = loc.range || a.kind === 'area' ? r : { l: r.l - 2, t: r.t - 2, w: r.w + 4, h: r.h + 4 };
         html += `<div class="m ${cls}"${i ? '' : ` data-id="${esc(a.id)}"`} style="left:${g.l}px;top:${g.t}px;width:${g.w}px;height:${g.h}px"></div>`;
       });
       const at = a.anchor?.at;
-      if (loc.el && at) dot += `<div class="dot${on ? ' on' : ''}" style="left:${rects[0].l + at[0] * rects[0].w - 6}px;top:${rects[0].t + at[1] * rects[0].h - 6}px"></div>`;
+      if (loc.el && at && a.kind === 'element') dot += `<div class="dot${on ? ' on' : ''}" style="left:${rects[0].l + at[0] * rects[0].w - 6}px;top:${rects[0].t + at[1] * rects[0].h - 6}px"></div>`;
     }
     // the changes: a line under the new words; the ones n went to are not faded
     const cur = new Set(subject(st)?.marks || []);
@@ -841,7 +864,7 @@ const LIVE = (() => {
       if (!loc || pinned(st, a)) continue;
       for (const r of rectsOf(st, a)) {
         const inside = loc.range ? near(r, 0) : near(r, 3) && !(r.w > 24 && r.h > 24 && near({ l: r.l + 8, t: r.t + 8, w: r.w - 16, h: r.h - 16 }, 0));
-        const at = a.anchor?.at, dot = loc.el && at && near({ l: r.l + at[0] * r.w - 6, t: r.t + at[1] * r.h - 6, w: 12, h: 12 }, 0);
+        const at = a.kind === 'element' && a.anchor?.at, dot = loc.el && at && near({ l: r.l + at[0] * r.w - 6, t: r.t + at[1] * r.h - 6, w: 12, h: 12 }, 0);
         if (!inside && !dot) continue;
         const score = (loc.range ? 0 : 1e9) + r.w * r.h;
         if (!best || score < best.score) best = { a, score };
@@ -923,12 +946,17 @@ const LIVE = (() => {
       };
       e.append(ta, el(doc, 'small', 'Enter saves · Shift+Enter new line · Esc cancels'));
       c.append(e);
-      // a click on the card leaves the field open
-      c.addEventListener('mousedown', ev => { if (ev.target !== ta) ev.preventDefault(); });
       box.append(c);
-      st.f.contentWindow.focus();
-      ta.focus({ preventScroll: true });
-      ta.setSelectionRange(ta.value.length, ta.value.length);
+      const into = () => {
+        if (!ta.isConnected || st.editing?.id !== a.id || (doc.activeElement === ta && doc.hasFocus())) return;
+        st.f.contentWindow.focus();
+        ta.focus({ preventScroll: true });
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      };
+      into();
+      // again once the page has handled the key and drawn: the field must have the keyboard
+      st.f.contentWindow.requestAnimationFrame(() => setTimeout(into, 0));
+      for (const ms of [60, 250]) setTimeout(into, ms);
       return;
     }
     const k = el(doc, 'div', '', 'k');
@@ -1012,7 +1040,7 @@ const LIVE = (() => {
       const r = (a.replies || []).at(-1), l2 = document.createElement('div');
       l2.className = 'l2' + (r?.from ? '' : ' me');
       l2.append(span('b', (r?.from || 'you') + ': '), r ? r.text : a.comment || '(no comment)');
-      const q = span('div', (a.kind === 'element' ? '▭ ' : '') + (quote ? '«' + quote + '»' : tag), 'q');
+      const q = span('div', ({ element: '▭ ', area: '⬚ area · ', pin: '• pin · ' }[a.kind] || '') + (quote ? '«' + quote + '»' : tag), 'q');
       if (a.change !== undefined) {
         // a comment on a change shows the change: the text as it was, and what stands there now
         const was = document.createElement('s'), now = document.createElement('u');
@@ -1243,9 +1271,10 @@ const LIVE = (() => {
     const w = st.f.contentWindow, doc = st.f.contentDocument, sel = w.getSelection();
     if (st.oldShown) { toast('the old page is read only · gb goes back', true); return; }
     if (sel && !sel.isCollapsed && norm(sel.toString())) {
-      const r = sel.getRangeAt(0), quote = norm(sel.toString()).slice(0, 500);
-      newComment(st, 'text', quote, textAnchor(doc, r, quote));
+      const r = sel.getRangeAt(0), quote = norm(sel.toString()).slice(0, 500), anchor = textAnchor(doc, r, quote);
+      // the selection goes before the field takes the keyboard: clearing it after could take it back
       sel.removeAllRanges();
+      newComment(st, 'text', quote, anchor);
       return;
     }
     if (st.item && !st.sel) { addFromChange(st); return; }
@@ -1294,6 +1323,83 @@ const LIVE = (() => {
       const r = m.ranges[0], quote = norm(r.toString()).slice(0, 500);
       newComment(st, 'text', quote, textAnchor(doc, r, quote), { change: m.was });
     }
+  }
+
+  // ---- r: an area or a pin ----
+
+  // r: the mouse draws on the page until a drag (an area) or a click (a pin), or Esc
+  function drawMode(st, on) {
+    const doc = st.f.contentDocument;
+    doc.getElementById('__jd_draw')?.remove();
+    st.drawing = on ? { from: null } : null;
+    if (!on) { fhint(''); return; }
+    if (st.oldShown) { st.drawing = null; toast('the old page is read only · gb goes back', true); return; }
+    const o = el(doc, 'div');
+    o.id = '__jd_draw';
+    o.append(el(doc, 'div', '', 'band'));
+    layerOf(st).append(o);
+    fhint('drag an area, or click for a pin · Esc cancels');
+    toast('drag an area, or click for a pin');
+  }
+
+  // the mouse while drawing: every event is just-doc's, none reaches the page
+  function drawEvent(st, e) {
+    const d = st.drawing, doc = st.f.contentDocument, band = doc.querySelector('#__jd_draw .band');
+    if (e.type === 'mousedown' && e.button === 0) d.from = [e.clientX, e.clientY];
+    else if (e.type === 'mousemove' && d.from && band) {
+      const [x, y] = d.from;
+      Object.assign(band.style, { display: 'block', left: Math.min(x, e.clientX) + 'px', top: Math.min(y, e.clientY) + 'px',
+                                  width: Math.abs(e.clientX - x) + 'px', height: Math.abs(e.clientY - y) + 'px' });
+    } else if (e.type === 'mouseup' && d.from) {
+      const [x, y] = d.from, r = [Math.min(x, e.clientX), Math.min(y, e.clientY), Math.max(x, e.clientX), Math.max(y, e.clientY)];
+      drawMode(st, false);
+      st.drawn = Date.now();
+      if (r[2] - r[0] < 4 && r[3] - r[1] < 4) addPin(st, e.clientX, e.clientY); else addArea(st, r);
+    }
+  }
+
+  // the element to anchor to at a point: in a plot or a drawing the element with an id around it
+  function anchorElement(doc, e) {
+    const k = e && e.closest('svg, canvas, .js-plotly-plot') && keyed(e);
+    return k && k !== doc.body && k !== doc.documentElement ? k : e;
+  }
+
+  // the anchor of an area or a pin on el; the whole page when el is <body> or <html>
+  function placeAnchor(doc, el) {
+    const page = !el || el === doc.body || el === doc.documentElement;
+    if (page) return { id: null, src: null, path: null, selector: 'body', tag: 'body', quote: '', prefix: '', suffix: '' };
+    const quote = el.querySelector('svg, canvas') || /^(svg|canvas)$/.test(el.localName) ? '' : norm(el.textContent).slice(0, 120);
+    return anchorOf(doc, el, quote, '', '');
+  }
+  const frac = v => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+
+  // a pin: the element under the point; in a 3D view the point of its surface, as with a
+  function addPin(st, x, y) {
+    const doc = st.f.contentDocument;
+    let e = doc.elementFromPoint(x, y);
+    if (e?.closest('#__jd_marks')) e = null;
+    const sc = e?.closest('jd-scene');
+    if (sc && typeof sc.pick === 'function' && e.localName === 'canvas') {
+      const at = sc.pick(x, y);
+      if (at) { const anchor = anchorOf(doc, sc, '', '', ''); anchor.scene = at; newComment(st, 'element', '', anchor); return; }
+    }
+    e = anchorElement(doc, e) || doc.body;
+    const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect();
+    anchor.at = [frac((x - b.left) / (b.width || 1)), frac((y - b.top) / (b.height || 1))];
+    newComment(st, 'pin', anchor.quote, anchor);
+  }
+
+  // an area: the deepest element whose box holds the whole rectangle (r: x0, y0, x1, y1 in the window)
+  function addArea(st, r) {
+    const doc = st.f.contentDocument, holds = b => b.left <= r[0] + 1 && b.top <= r[1] + 1 && b.right >= r[2] - 1 && b.bottom >= r[3] - 1;
+    let e = doc.elementFromPoint((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+    if (e?.closest('#__jd_marks')) e = null;
+    while (e && e !== doc.body && e !== doc.documentElement && !holds(e.getBoundingClientRect())) e = e.parentElement;
+    e = anchorElement(doc, e) || doc.body;
+    const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect();
+    anchor.rect = [frac((r[0] - b.left) / (b.width || 1)), frac((r[1] - b.top) / (b.height || 1)),
+                   frac((r[2] - b.left) / (b.width || 1)), frac((r[3] - b.top) / (b.height || 1))];
+    newComment(st, 'area', anchor.quote, anchor);
   }
 
   function newComment(st, kind, text, anchor, extra = {}) {
@@ -1516,7 +1622,10 @@ const LIVE = (() => {
         try { localStorage.setItem('livePanel', JSON.stringify(panel)); } catch {}
         draw();
         return true;
+      // r: draw an area to comment on, or click for a pin
+      case 'r': drawMode(st, !st.drawing); return true;
       case 'Escape':
+        if (st.drawing) { drawMode(st, false); return true; }
         if (st.oldShown) { showOld(st, null); return true; }
         if (!st.sel && !st.item) return false;
         st.sel = null;
@@ -1531,11 +1640,30 @@ const LIVE = (() => {
   async function attach(f, t) {
     const st = S[t.id] = S[t.id] || { annots: [], undo: [], rounds: [], allOpen: false, flip: new Set(), selFolded: false,
                                       archive: false, noHl: false, looked: null, filed: [], chgOpen: false };
-    Object.assign(st, { t, f, where: {}, pointer: null });
+    Object.assign(st, { t, f, where: {}, pointer: null, drawing: null });
     // the page was loaded again: what was marked on the old one is gone, and the old page of gb with it
     st.old?.remove();
     Object.assign(st, { old: null, oldShown: null, changes: null, item: null, texts: {}, comparing: false });
     const w = f.contentWindow;
+    // r: while drawing, the mouse is just-doc's
+    for (const t of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchend'])
+      w.addEventListener(t, e => {
+        // the click that ends a drawing is just-doc's too
+        if (!st.drawing && !(/click$/.test(t) && Date.now() - (st.drawn || 0) < 400)) return;
+        if (st.drawing && t.startsWith('mouse')) drawEvent(st, e);
+        e.stopImmediatePropagation();
+        // a cancelled pointerdown would also cancel the mouse events after it, which draw
+        if (!t.startsWith('pointer')) e.preventDefault();
+      }, true);
+    // What happens in just-doc's own layer (the card, its field, the marks) is not the page's: the mouse
+    // and pointer events there never reach its handlers (a deck would change the slide on a click in the
+    // field). A press on the card outside the field keeps the field open.
+    for (const t of ['mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointerdown', 'pointerup', 'touchstart', 'touchend'])
+      w.addEventListener(t, e => {
+        if (!e.target?.closest?.('#__jd_marks')) return;
+        if (t === 'mousedown' && st.editing && e.target.localName !== 'textarea') e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
     w.addEventListener('mousemove', e => st.pointer = { x: e.clientX, y: e.clientY }, true);
     w.addEventListener('resize', () => marks(st));
     // A click that ends a selection of text (a drag, a double click) or that selects a comment is not
@@ -1549,7 +1677,7 @@ const LIVE = (() => {
       }
     }, true);
     // a deck that changed its slide: the marks follow at once
-    for (const t of ['keyup', 'hashchange']) w.addEventListener(t, () => setTimeout(draw, 30));
+    for (const t of ['keyup', 'hashchange']) w.addEventListener(t, e => { if (!e.target?.closest?.('#__jd_marks')) setTimeout(draw, 30); });
     // the 3D views: a click on a marker, a changed picture (the card follows its marker), a view that was built
     w.addEventListener('jd-mark', e => { if (e.detail?.id) select(st, e.detail.id, false); });
     w.addEventListener('jd-view', () => marks(st));

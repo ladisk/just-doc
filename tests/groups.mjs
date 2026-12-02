@@ -86,9 +86,9 @@ try {
   const cur = () => top(`${LABEL} const r = document.querySelector('#groups .grow.cur'); return r ? lab(r) : null`);
   // the list and the row of tabs as text: [label count] for the groups, then / and the tabs of the shown group
   const bar = () => top(`${LABEL} const g = [...document.querySelectorAll('#groups .grow')].map(e => '[' + lab(e) + ' ' + e.querySelector('.n').textContent + ']').join('');
-    const t = [...document.querySelectorAll('#strip .tab .nm')].map(e => e.textContent).join('|');
+    const t = [...document.querySelectorAll('#strip .tab')].map(e => e.dataset.name).join('|');
     return g + '/' + t`);
-  const shown = () => top(`return document.querySelector('.tab.on .nm')?.textContent ?? ''`);
+  const shown = () => top(`return document.querySelector('.tab.on')?.dataset.name ?? ''`);
   // where the list, the row of tabs and the shown page are: [list shown, list width, tabs left, tabs top, tabs height, page left, page top]
   const geo = async () => (await top(`const r = s => document.querySelector(s)?.getBoundingClientRect(), g = document.querySelector('#groups'), t = r('#tabs'), f = r('iframe.on');
     return [getComputedStyle(g).display !== 'none', g.getBoundingClientRect().width, t.left, t.top, t.height, f.left, f.top].join()`)).split(',');
@@ -189,7 +189,7 @@ try {
   const waiter = spawn(jdbin, [x, '--live', '--wait', '--port', String(SP), '--no-window'], { env: env('t2'), stdio: 'ignore' });
   procs.push(waiter);
   const lights = () => top(`const r = [...document.querySelectorAll('.grow')].find(r => r.textContent.includes('knauf'));
-    const t = [...document.querySelectorAll('.tab')].find(t => t.textContent.includes('x.html'));
+    const t = [...document.querySelectorAll('.tab')].find(t => t.dataset.name === 'x.html');
     return (r?.querySelector('u.wait') ? 'row' : '') + (t?.querySelector('u.wait') ? '+tab' : '')`);
   await top(`document.querySelectorAll('.grow')[1].click(); return 1`);
   check('a --wait lights its group and its tab green', !!(await until(async () => (await lights()) === 'row+tab', 10000)), await lights());
@@ -216,7 +216,7 @@ try {
   // a --wait there lights the remote page here
   const rwait = spawn(jdbin, [r, '--live', '--wait', '--no-window', '--port', String(RP)], { env: env('t6'), stdio: 'ignore' });
   procs.push(rwait);
-  const rlight = () => top(`return [...document.querySelectorAll('.tab')].find(t => t.textContent.includes('r.html'))?.querySelector('u.wait') ? 'green' : ''`);
+  const rlight = () => top(`return [...document.querySelectorAll('.tab')].find(t => t.dataset.name?.includes('r.html'))?.querySelector('u.wait') ? 'green' : ''`);
   check('a --wait on the other machine lights its page here', !!(await until(async () => (await rlight()) === 'green', 15000)), await rlight());
   rwait.kill();
   check('and the light goes out when it ends', !!(await until(async () => (await rlight()) === '', 15000)), await rlight());

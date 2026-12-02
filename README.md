@@ -544,8 +544,9 @@ file again to make the PDF again.
 
 `just-doc page.html --live` shows an HTML page as it is, with its scripts
 running, as a tab of the just-doc window: a Plotly plot zooms, a three.js model
-turns. The tab carries a blue `live` mark, a grey dot while another tab is
-shown, and the tab bar shows also when the live page is the only tab. Its comments are kept apart from those of the
+turns. Every tab shows the kind of its document in front of the name, which is
+shown without the extension: a blue `HTML` for a live page, a grey `PDF` or
+`MD` for the others. The tab bar shows also when the live page is the only tab. Its comments are kept apart from those of the
 PDF of the same file (see "Comments on a live page"); without `--live` the
 same file is printed to a PDF for commenting as before, and both can be open
 at the same time.
@@ -793,8 +794,10 @@ that machine, where its agent runs `--wait`.
 
 A live page is commented as a PDF is, and its plots and models keep working.
 Select text and press `a`, or point at an element with the mouse (a plot, a
-figure, a table) and press `a`. With the mouse over the model of a
-`<jd-scene>`, `a` pins the comment to the point of its surface under the
+figure, a table) and press `a`. `r` comments on a part of the page, as in
+the PDF viewer: drag an area (a region of a figure, a slide, a table), or
+click without dragging to put a pin at a point; `Esc` cancels. With the mouse over the model of a
+`<jd-scene>`, `a` (or a click after `r`) pins the comment to the point of its surface under the
 mouse (see "A comment on a 3D model" below). The comments are listed in a panel at the
 right of the window; the page narrows to make room and keeps its own layout.
 On the page they are marked over it in the colours of the PDF viewer: selected
@@ -810,6 +813,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 | key (outside a text field) | action |
 |---|---|
 | `a` | comment on the selected text, or on the element under the mouse (over a 3D model: on the surface point under the mouse); on the selected comment: edit what you wrote last while the assistant has not seen it, after that reply; on the card of a change: comment on the change |
+| `r` | draw an area on the page and comment on it (a dashed frame); a click with no drag puts a pin at that point instead; `Esc` cancels |
 | `Enter` / `Shift` `Enter` / `Esc` | in the comment field: save / new line / cancel |
 | `x` | mark the selected comment done; again opens it |
 | `za` / `zR` / `zM` | open or close the row of the selected comment in the list / open all rows / close all rows |
@@ -847,8 +851,13 @@ fields of the PDF comments where they apply (`n`, `text` for the quote,
 }
 ```
 
-`kind` is `text` (selected text) or `element` (the element under the mouse;
-`at` is where the mouse was, as fractions of its width and height). The HTML
+`kind` is `text` (selected text), `element` (the element under the mouse;
+`at` is where the mouse was, as fractions of its width and height), `area`
+(drawn with `r`: the anchor is the smallest element whose box holds the whole
+area, and `rect` is `[x0, y0, x1, y1]`, the area as fractions of that box) or
+`pin` (a click with `r`: the element under the point, and `at` the point as
+fractions of its box). `text` holds the text of the element for `element`,
+`area` and `pin`, empty in a plot or a drawing. The HTML
 file is never written to: the anchor finds the place again when the page is
 loaded. A comment is placed by `id` (the id, or the `data-src`, of the element
 or of its nearest ancestor that has one; for text the quote is searched inside
@@ -861,16 +870,19 @@ that element with an id itself. A comment that cannot be placed stays in the
 list, marked `detached`, and is never dropped. So give sections, figures and
 plots an `id`, and where it helps `data-src="plots.py:120"` for the code that
 makes them; then a comment stays in place when the page is rewritten, and the
-assistant knows where to change it.
+assistant knows where to change it. When an id has to change, the new element
+can say `data-jd-was="old-id"` (several old ids separated by spaces): the
+comments of the old id are put on it.
 
 A slide deck, which shows one slide at a time and hides the others, works too.
 `n`, `p` and a click on a row show the slide of the comment: through the
 page's own `window.jdReveal(el)` if it has one, else by setting the address
 to `#N`, the number of the slide. A comment you leave for another slide is no
-longer selected, so `a` there makes a new one. A click that ends a text
-selection, or that selects a comment, is not passed on to the page, so the
-deck does not go to another slide on it. What changed (`m`) and the hand-over
-compare the text of all slides.
+longer selected, so `a` there makes a new one. A deck should change slides
+with keys only, never on a click: clicks are for selecting text and comments.
+For a deck that does, a click that ends a text selection, that selects a
+comment, or that falls on the card or its field is not passed on to the page.
+What changed (`m`) and the hand-over compare the text of all slides.
 
 The hand-over times (`/api/rounds`) are those of the `Ctrl` `Enter` presses,
 kept in `page.answers.json`.

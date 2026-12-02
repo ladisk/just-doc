@@ -1088,13 +1088,13 @@ class Tabs:
         """Note the file time of a remote document and the count of changes of its comments there.
 
         A new file time makes the window load the document again, a new count its comments.
-        ``wait`` is the (waiting, waits, pending) of its tab there, shown on a PDF.
+        ``wait`` is the (waiting, waits, pending) of its tab there: the light of the tab here.
         """
         with self.changed:
             info = self.remote.get(key)
             if info is None:
                 return
-            if wait is not None and not info.get("live", True):
+            if wait is not None:
                 old = (info.get("waiting"), info.get("waits"), info.get("pending"))
                 if old != wait:
                     info["waiting"], info["waits"], info["pending"] = wait
@@ -1266,12 +1266,12 @@ class Tabs:
                        "live": live, "remote": info["machine"], "rid": info["id"], "rev": info.get("rev", 0), "file": info.get("file"),
                        "waiting": False, "pending": False, "terminal": info.get("terminal"),
                        "root": info.get("root") or str(PurePosixPath(info["path"]).parent)}
+                # whether a --wait there waits for it (the light of the tab)
+                tab.update({"waiting": bool(info.get("waiting")), "waits": info.get("waits", 0),
+                            "pending": bool(info.get("pending"))})
                 if live:
                     tab["src"] = f"remote/{key}/live/{info['id']}/{urllib.parse.quote(info['name'])}"
-                else:
-                    # the viewer here; its requests for this id go on to the other machine
-                    tab.update({"waiting": bool(info.get("waiting")), "waits": info.get("waits", 0),
-                                "pending": bool(info.get("pending"))})
+                # a PDF: the viewer here; its requests for this id go on to the other machine
                 tabs.append(tab)
                 continue
             try:

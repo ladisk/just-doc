@@ -213,6 +213,13 @@ try {
   check('--hc-machine opens the remote page', h.status === 0, h.stderr || h.stdout);
   check('the remote group is "work2: thesis" (its repository folder)', await label('work2:t6') === 'work2: thesis', JSON.stringify(await groups()));
   check('the remote group is the shown one', !!(await until(async () => (await cur()) === 'work2: thesis' && (await bar()).endsWith('/work2: r.html'), 5000)), await bar());
+  // a --wait there lights the remote page here
+  const rwait = spawn(jdbin, [r, '--live', '--wait', '--no-window', '--port', String(RP)], { env: env('t6'), stdio: 'ignore' });
+  procs.push(rwait);
+  const rlight = () => top(`return [...document.querySelectorAll('.tab')].find(t => t.textContent.includes('r.html'))?.querySelector('u.wait') ? 'green' : ''`);
+  check('a --wait on the other machine lights its page here', !!(await until(async () => (await rlight()) === 'green', 15000)), await rlight());
+  rwait.kill();
+  check('and the light goes out when it ends', !!(await until(async () => (await rlight()) === '', 15000)), await rlight());
   await sleep(1500);
   await shot('groups-three.png');
 

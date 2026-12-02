@@ -1997,24 +1997,28 @@ def busy(state):
 def detach(code):
     """Run ``python -c code`` of this just-doc as a process of its own, which outlives the command.
 
-    It gets a session of its own (no terminal, so no SIGHUP when the terminal closes, and
-    out of the process group of the caller), no stdin, stdout or stderr, and on Linux with
-    systemd also a scope of its own (``systemd-run --user --scope``), so that stopping the
-    service or scope of the caller (a terminal, an agent's shell) does not take it along.
+    On Linux with a user systemd it is a service of its own (``systemd-run --user``),
+    started by systemd and not by the command: closing what ran the command (a terminal,
+    an hc popup, an agent's shell, each of which may stop everything started under it)
+    does not take it along. Otherwise it gets a session of its own (no terminal, so no
+    SIGHUP, and out of the process group of the caller). No stdin, stdout or stderr.
     """
     py = [sys.executable, "-c", code]
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
           "start_new_session": True}
     if sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
+        # a service starts with an empty environment: it gets this one (names only, so the
+        # values are not on the command line) and this directory
+        names = [k for k in os.environ if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)]
         try:
-            proc = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect",
-                                     "--description=just-doc", "--"] + py, **kw)
+            res = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--same-dir",
+                                  "--description=just-doc", "-p", "StandardOutput=null", "-p", "StandardError=null"]
+                                 + [f"--setenv={k}" for k in names] + ["--"] + py,
+                                 timeout=10, **kw)
             # without a user systemd (a container, ssh without a session) it fails at once
-            if proc.wait(0.3) == 0:
-                return proc
-        except subprocess.TimeoutExpired:
-            return proc
-        except OSError:
+            if res.returncode == 0:
+                return None
+        except (OSError, subprocess.TimeoutExpired):
             pass
     return subprocess.Popen(py, **kw)
 

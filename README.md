@@ -11,6 +11,7 @@ just-doc book.pdf --export # write book.commented.pdf with the comments inside
 just-doc notes.md          # a markdown file works the same way
 just-doc slides.html       # and an HTML file, such as a slide deck
 just-doc page.html --live  # an HTML page as it is, scripts running, to comment and answer
+just-doc plot.png          # a picture (PNG, JPG, WebP, GIF, SVG), shown live; comment areas and pins on it
 just-doc page.html --shot page.png   # a picture of that page, to check it before showing it
 just-doc                   # list the open documents; open the window again if it was closed,
                            # or start just-doc again with the documents it had
@@ -545,11 +546,19 @@ file again to make the PDF again.
 `just-doc page.html --live` shows an HTML page as it is, with its scripts
 running, as a tab of the just-doc window: a Plotly plot zooms, a three.js model
 turns. Every tab shows the kind of its document in front of the name, which is
-shown without the extension: a blue `HTML` for a live page, a grey `PDF` or
-`MD` for the others. The tab bar shows also when the live page is the only tab. Its comments are kept apart from those of the
+shown without the extension: a blue `HTML` for a live page, a blue `PNG`,
+`JPG` and so on for a picture, a grey `PDF` or `MD` for the others. The tab bar shows also when the live page is the only tab. Its comments are kept apart from those of the
 PDF of the same file (see "Comments on a live page"); without `--live` the
 same file is printed to a PDF for commenting as before, and both can be open
 at the same time.
+
+A picture (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`) is always shown
+live, with or without `--live`: `just-doc plot.png` shows it alone, fitted to
+the window, on a dark background. Comment on it with `r` (an area or a pin,
+see "Comments on a live page"); `a` comments on the whole picture. Its
+comments are kept in `plot.live.comments.json`, and `--wait`, `--read`,
+`--reply`, `--done` and `--hc-machine` work as for a live page. A changed
+file is shown again at once.
 
 The page is served from its own folder, so its relative links (pictures,
 scripts, data files) work; nothing outside that folder is served. When the

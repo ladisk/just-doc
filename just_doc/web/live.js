@@ -1358,6 +1358,15 @@ const LIVE = (() => {
     }
   }
 
+  // the element of the page at a point, under just-doc's own marks and cards
+  function pageAt(doc, x, y) {
+    const layer = doc.getElementById('__jd_marks'), was = layer?.style.display;
+    if (layer) layer.style.display = 'none';
+    const e = doc.elementFromPoint(x, y);
+    if (layer) layer.style.display = was;
+    return e;
+  }
+
   // the element to anchor to at a point: in a plot or a drawing the element with an id around it
   function anchorElement(doc, e) {
     const k = e && e.closest('svg, canvas, .js-plotly-plot') && keyed(e);
@@ -1376,8 +1385,7 @@ const LIVE = (() => {
   // a pin: the element under the point; in a 3D view the point of its surface, as with a
   function addPin(st, x, y) {
     const doc = st.f.contentDocument;
-    let e = doc.elementFromPoint(x, y);
-    if (e?.closest('#__jd_marks')) e = null;
+    let e = pageAt(doc, x, y);
     const sc = e?.closest('jd-scene');
     if (sc && typeof sc.pick === 'function' && e.localName === 'canvas') {
       const at = sc.pick(x, y);
@@ -1392,8 +1400,7 @@ const LIVE = (() => {
   // an area: the deepest element whose box holds the whole rectangle (r: x0, y0, x1, y1 in the window)
   function addArea(st, r) {
     const doc = st.f.contentDocument, holds = b => b.left <= r[0] + 1 && b.top <= r[1] + 1 && b.right >= r[2] - 1 && b.bottom >= r[3] - 1;
-    let e = doc.elementFromPoint((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
-    if (e?.closest('#__jd_marks')) e = null;
+    let e = pageAt(doc, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
     while (e && e !== doc.body && e !== doc.documentElement && !holds(e.getBoundingClientRect())) e = e.parentElement;
     e = anchorElement(doc, e) || doc.body;
     const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect();
@@ -1439,6 +1446,8 @@ const LIVE = (() => {
         if (a.done) { a.done = false; delete a.done_at; st.looked[a.id] = outside(a); sset(st, 'seen', st.looked); }
       }
     }
+    // the field goes at once, so that a key pressed while the comment is saved is a key of the page
+    draw();
     st.f.contentWindow.focus();
     return save(st);
   }

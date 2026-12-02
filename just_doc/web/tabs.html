@@ -340,7 +340,7 @@ function draw() {
       x.onclick = e => { e.stopPropagation(); fetch('api/close?d=' + t.id, { method: 'POST' }); };
       tab.append(x);
     }
-    tab.title = t.path + (t.live ? ' (live page, loaded again when the file changes)' : '');
+    tab.title = t.path + (t.live ? (/\.(png|jpe?g|webp|gif|svg)$/i.test(t.name) ? ' (picture' : ' (live page') + ', loaded again when the file changes)' : '');
     tab.onclick = () => show(t.id);
     strip.appendChild(tab);
   }

@@ -927,6 +927,62 @@ ${hook}
   check('deck: a click on its row shows its slide and the area', !!(await until(async () => (await active()) === 1 && await areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
   await shot('11-deck-area.png');
 
+  // 11. a picture: shown live on a page of its own, without --live; comments are areas and pins on it
+  // a PNG of w x h pixels, two colours side by side (written with the Python of the system, no packages)
+  const writePng = (file, w, h) => spawnSync('python3', ['-c', `import sys, struct, zlib
+w, h = int(sys.argv[2]), int(sys.argv[3])
+row = b"\\0" + b"".join(bytes((200, 80, 60) if x < w // 2 else (60, 120, 200)) for x in range(w))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))`, file, String(w), String(h)]);
+  const pic = join(site, 'pic.png'), fileP = join(site, 'pic.live.comments.json');
+  writePng(pic, 400, 300);
+  utimesSync(pic, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  h = run('t11', pic);
+  check('a picture opens without --live', h.status === 0, h.stderr || h.stdout);
+  const ptabs = (await (await fetch(base + '/api/tabs')).json()).tabs, ptab2 = ptabs.find(t => t.name === 'pic.png');
+  check('the picture is a live tab', !!ptab2 && ptab2.live === true, JSON.stringify(ptab2));
+  check('the picture is shown, with its size', !!(await until(() => ev(`const i = d.getElementById('image'); return d.title === 'pic.png' && i?.complete && i.naturalWidth === 400 && i.naturalHeight === 300 && !!d.getElementById('__jd_marks')`), 15000)));
+  check('the tab of the picture is marked png', !!(await top(`const t = document.querySelector('.tab.on'); return t?.dataset.name === 'pic.png' && t.querySelector('i')?.textContent === 'png' && !t.querySelector('i.doc')`)));
+  check('the picture fits the window, centred, without scrollbars', !!(await ev(`const r = d.getElementById('image').getBoundingClientRect();
+    return r.width > 0 && r.right <= w.innerWidth + 1 && r.bottom <= w.innerHeight + 1 && Math.abs(r.left - (w.innerWidth - r.right)) < 2
+      && d.documentElement.scrollHeight <= w.innerHeight && d.documentElement.scrollWidth <= w.innerWidth`)));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await realKey('r');
+  await dragIn('#image', [0.1, 0.2], [0.4, 0.6]);
+  await typeReal('picture area');
+  const pa = await until(() => stored(fileP).find(x => x.comment === 'picture area'), 5000);
+  check('r and a drag make an area on the picture', pa?.kind === 'area' && pa.anchor?.id === 'image' && near2(pa.anchor.rect, [0.1, 0.2, 0.4, 0.6]), JSON.stringify(pa));
+  // the panel opened with the first comment and made the frame narrower: the picture is placed anew
+  let lastBox = '';
+  await until(async () => { const bx = JSON.stringify(await boxOf('#image')), same = bx === lastBox; lastBox = bx; return same; }, 3000);
+  await realKey('r');
+  const [ix, iy, iw, ih] = await boxOf('#image');
+  await clickAt([ix + 0.75 * iw, iy + 0.25 * ih]);
+  await typeReal('picture pin');
+  const pp = await until(() => stored(fileP).find(x => x.comment === 'picture pin'), 5000);
+  check('r and a click make a pin on the picture', pp?.kind === 'pin' && pp.anchor?.id === 'image' && near2(pp.anchor.at, [0.75, 0.25]), JSON.stringify(pp));
+  const rdP = run('t11', pic, '--read');
+  check('--read of a picture says area on and pin on <img>', /area: +on <img>, from \((9|10|11)%, (19|20|21)%\) to \((39|40|41)%, (59|60|61)%\)/.test(rdP.stdout)
+    && /pin: +on <img>, at \((74|75|76)%, (24|25|26)%\)/.test(rdP.stdout), rdP.stdout + rdP.stderr);
+  await shot('12-picture.png');
+  // the picture changed, to another size: it is loaded again (not from the cache) and the area stays at its place on it
+  writePng(pic, 300, 450);
+  utimesSync(pic, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+  check('a changed picture is loaded again and the area keeps its place on it', !!(await until(async () =>
+    (await ev(`const i = d.getElementById('image'); return i?.complete && i.naturalWidth === 300 && i.naturalHeight === 450`))
+    && await areaAt(pa?.id, '#image', pa?.anchor?.rect), 15000)));
+  await shot('13-picture-changed.png');
+  const exP = spawnSync(venv, [pic, '--export'], { encoding: 'utf8' });
+  check('--export of a picture fails clearly', exP.status === 2 && /picture cannot be exported/.test(exP.stderr), exP.stderr);
+  // a picture of the other machine, through the forward
+  const rpic = join(site, 'rpic.png');
+  writePng(rpic, 120, 80);
+  spawnSync(venv, [rpic, '--no-window', '--port', String(RP)], { env: { ...env('t12'), WAYLAND_DISPLAY: '', DISPLAY: '' }, stdio: 'ignore', timeout: 60000 });
+  h = hcm('t12', 'fake');
+  check('--hc-machine shows a picture of the other machine', h.status === 0, h.stderr || h.stdout);
+  check('the remote picture comes through the forward', !!(await until(() => ev(`const i = d.getElementById('image'); return i?.complete && i.naturalWidth === 120 && i.naturalHeight === 80`), 20000)));
+
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

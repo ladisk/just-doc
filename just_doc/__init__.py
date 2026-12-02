@@ -18,6 +18,8 @@ Usage
                                  running, and load it again when it changes;
                                  --live with --wait, --read, --reply, --done:
                                  the comments and answers of that page
+    just-doc plot.png            a picture (.png .jpg .webp .gif .svg), always
+                                 shown live; comments are areas and pins on it
     just-doc page.html --shot p.png
                                  save a picture of the page as it looks live
                                  (--size 1500x900), to check it; opens nothing
@@ -47,12 +49,14 @@ Usage
                                  commands above to review a document with you
 """
 import argparse
+import base64
 import calendar
 import contextlib
 import fcntl
 import functools
 import getpass
 import hashlib
+import html
 import json
 import mimetypes
 import queue
@@ -110,6 +114,8 @@ VERSION = build_id()
 FEATURES = ["live", "remote", "live-comments", "session"]
 MARKDOWN = (".md", ".markdown")
 HTML = (".html", ".htm")
+# a picture is shown live, on a page of its own that the server makes (picture_page)
+PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
 # typst rules for the tables of a markdown file: cell text ragged right, the
 # header bold, a line above and below, and a long table continued on the next page
 TABLE_STYLE = """\
@@ -148,6 +154,8 @@ Which command the author's words ask for:
         make a PDF yourself.
     "open the HTML", "show it live"      just-doc FILE.html --live --wait
         the page as it is, scripts running (see "Showing a page live").
+    a picture (PNG, JPG, WebP, GIF, SVG)  just-doc FILE.png --wait
+        shown live, alone; its comments are areas or pins (r) on the picture.
 
 Both are commented, answered and closed the same way, with the same keys in
 the window. On a machine without a display (over ssh) no window opens there:
@@ -849,6 +857,24 @@ def kept_live(doc, what):
     """
     name = hashlib.sha1((str(doc) + "\0live").encode()).hexdigest()[:16]
     return cache_dir() / f"{name}.{what}"
+
+
+def is_picture(doc):
+    """Whether ``doc`` is a picture (shown live on a page of its own)."""
+    return Path(doc).suffix.lower() in PICTURES
+
+
+def picture_page(name, src):
+    """Return the page that shows the picture ``name`` (from the URL ``src``), fitted to the window."""
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{html.escape(name)}</title>
+<style>
+html, body {{ margin: 0; height: 100%; overflow: hidden; background: #2b2d31; }}
+body {{ display: flex; align-items: center; justify-content: center; }}
+#image {{ display: block; max-width: 100vw; max-height: 100vh; object-fit: contain; }}
+</style></head>
+<body><img id="image" src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></body></html>
+""".encode()
 
 
 def keep_live_round(doc, number, text):
@@ -1579,6 +1605,10 @@ def make_handler(tabs):
                     body = git(doc, "show", "HEAD:./" + doc.name)
                 else:
                     body = copy.read_bytes() if copy.exists() else None
+                if body is not None and is_picture(doc):
+                    # the picture as it was, inside its page
+                    ctype = mimetypes.guess_type(doc.name)[0] or "application/octet-stream"
+                    body = picture_page(doc.name, f"data:{ctype};base64," + base64.b64encode(body).decode())
                 if body is None:
                     self._json(404, {"error": "the page is not in git, or not committed yet" if old[1] == "commit"
                                      else "the page of this round is not kept"})
@@ -1593,6 +1623,12 @@ def make_handler(tabs):
                 body = file.read_bytes()
             except (AttributeError, OSError, ValueError):
                 self._json(404, {"error": "not found"})
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            if is_picture(doc) and file == doc.resolve() and "raw" not in query:
+                # the page of a picture; the file time in the address of the picture makes a changed picture load anew
+                src = urllib.parse.quote(file.name) + f"?raw={file.stat().st_mtime_ns}"
+                self._send(200, picture_page(file.name, src), "text/html; charset=utf-8")
                 return
             ctype = self.extensions_map.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0]
             self._send(200, body, ctype or "application/octet-stream")
@@ -1769,10 +1805,11 @@ def make_handler(tabs):
                 try:
                     obj = self._body()
                     new, live, terminal = Path(obj["path"]), bool(obj.get("live")), obj.get("terminal")
+                    live = live or is_picture(new)
                     if not new.is_file():
                         raise ValueError(f"not found: {new}")
-                    if live and new.suffix.lower() not in HTML:
-                        raise ValueError("only an HTML file can be shown live")
+                    if live and new.suffix.lower() not in HTML + PICTURES:
+                        raise ValueError("only an HTML file or a picture can be shown live")
                     if not live:
                         shown_pdf(new)
                 except Exception as exc:  # noqa: BLE001
@@ -2883,7 +2920,7 @@ def read_live(doc, as_json, only_open=False):
 
 def main():
     ap = argparse.ArgumentParser(prog="just-doc", description="Highlight and comment a PDF, a markdown or an HTML file; comments are saved as JSON.")
-    ap.add_argument("pdf", type=Path, metavar="file", nargs="?", help="a PDF, a markdown or an HTML file; without it, the documents that are open are listed, "
+    ap.add_argument("pdf", type=Path, metavar="file", nargs="?", help="a PDF, a markdown or an HTML file, or a picture; without it, the documents that are open are listed, "
                     "or with no just-doc running, it is started again with the documents it had")
     ap.add_argument("--read", action="store_true", help="print the comments instead of opening the PDF")
     ap.add_argument("--json", action="store_true", help="with --read or --wait: print JSON")
@@ -2900,7 +2937,7 @@ def main():
     ap.add_argument("--from", dest="name", default="reply", metavar="NAME", help="with --reply: the name on the reply")
     ap.add_argument("--export", action="store_true", help="write <name>.commented.pdf with the comments inside")
     ap.add_argument("--live", action="store_true",
-                    help="show an HTML file as it is, with its scripts running, instead of as a PDF; its comments are kept in <name>.live.comments.json")
+                    help="show an HTML file as it is, with its scripts running, instead of as a PDF (a picture is always shown so); its comments are kept in <name>.live.comments.json")
     ap.add_argument("--hc-terminal", metavar="ID",
                     help="bring the window to the front with the document that was opened or changed last "
                          "from this hc terminal (the HC_TERMINAL_ID of the shell that opened it)")
@@ -2942,12 +2979,17 @@ def main():
     doc = args.pdf.resolve()
     if not doc.is_file():
         sys.exit(f"not found: {doc}")
-    if args.live and doc.suffix.lower() not in HTML:
-        ap.error("--live shows an HTML file")
+    if is_picture(doc):
+        # a picture is always shown live
+        if args.export:
+            ap.error("a picture cannot be exported; its comments are printed with --read")
+        args.live = True
+    if args.live and doc.suffix.lower() not in HTML + PICTURES:
+        ap.error("--live shows an HTML file or a picture")
     if args.live and args.export:
         ap.error("a live page cannot be exported; leave out --live")
-    if args.shot and doc.suffix.lower() not in HTML:
-        ap.error("--shot takes an HTML file")
+    if args.shot and doc.suffix.lower() not in HTML + PICTURES:
+        ap.error("--shot takes an HTML file or a picture")
     try:
         if args.shot:
             shot(doc, args.shot, args.size)

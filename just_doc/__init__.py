@@ -1918,8 +1918,11 @@ def open_window(url):
     for name in BROWSERS:
         exe = shutil.which(name)
         if exe:
-            subprocess.Popen([exe, f"--app={url}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            # a service of its own (see detach): the window outlives the just-doc that opened it,
+            # which a newer version replaces, and the command or popup that started either
+            if not systemd_service([exe, f"--app={url}"], "just-doc window"):
+                subprocess.Popen([exe, f"--app={url}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
             return
     webbrowser.open(url)
 
@@ -2004,23 +2007,30 @@ def detach(code):
     SIGHUP, and out of the process group of the caller). No stdin, stdout or stderr.
     """
     py = [sys.executable, "-c", code]
-    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-          "start_new_session": True}
-    if sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
-        # a service starts with an empty environment: it gets this one (names only, so the
-        # values are not on the command line) and this directory
-        names = [k for k in os.environ if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)]
-        try:
-            res = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--same-dir",
-                                  "--description=just-doc", "-p", "StandardOutput=null", "-p", "StandardError=null"]
-                                 + [f"--setenv={k}" for k in names] + ["--"] + py,
-                                 timeout=10, **kw)
-            # without a user systemd (a container, ssh without a session) it fails at once
-            if res.returncode == 0:
-                return None
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return subprocess.Popen(py, **kw)
+    if systemd_service(py, "just-doc"):
+        return None
+    return subprocess.Popen(py, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+
+
+def systemd_service(argv, description):
+    """Start ``argv`` as a user systemd service of its own; False without a user systemd.
+
+    The service starts with an empty environment: it gets this one (names only, so the
+    values are not on the command line) and this directory.
+    """
+    if not (sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR")):
+        return False
+    names = [k for k in os.environ if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)]
+    try:
+        res = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--same-dir",
+                              f"--description={description}", "-p", "StandardOutput=null", "-p", "StandardError=null"]
+                             + [f"--setenv={k}" for k in names] + ["--"] + argv,
+                             timeout=10, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    # without a user systemd (a container, ssh without a session) it fails at once
+    return res.returncode == 0
 
 
 def answers(url, timeout=1):

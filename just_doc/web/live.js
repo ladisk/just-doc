@@ -999,8 +999,12 @@ const LIVE = (() => {
       x = Math.max(w.scrollX + 4, Math.min(left, w.scrollX + vw - cw - 4));
       y = low + 6;
     }
-    // a mark that is partly in view keeps its card in view
+    // a mark that is partly in view keeps its card in view; across, the card always stays in the window
+    // (a page wider than the window, a zoomed picture), and loses its link line when it had to move
     if (low > w.scrollY && top < w.scrollY + vh) y = Math.max(w.scrollY + 8, Math.min(y, w.scrollY + vh - ch - 8));
+    const inX = Math.max(w.scrollX + 4, Math.min(x, w.scrollX + vw - cw - 4));
+    if (inX !== x) for (const l of box.querySelectorAll('.link')) l.remove();
+    x = inX;
     c.style.left = x + 'px';
     c.style.top = y + 'px';
   }
@@ -1675,6 +1679,9 @@ const LIVE = (() => {
       }, true);
     w.addEventListener('mousemove', e => st.pointer = { x: e.clientX, y: e.clientY }, true);
     w.addEventListener('resize', () => marks(st));
+    // scrolled (also sideways): the card is placed again, so that it stays in the window
+    let placing = 0;
+    w.addEventListener('scroll', () => { if (!placing) placing = w.requestAnimationFrame(() => { placing = 0; placeCard(st); }); });
     // A click that ends a selection of text (a drag, a double click) or that selects a comment is not
     // passed on to the page: a deck would go to another slide on it. A link still opens.
     w.addEventListener('mousedown', e => st.down = { x: e.clientX, y: e.clientY }, true);

@@ -560,6 +560,12 @@ comments are kept in `plot.live.comments.json`, and `--wait`, `--read`,
 `--reply`, `--done` and `--hc-machine` work as for a live page. A changed
 file is shown again at once.
 
+`+` and `-` (or `=`) zoom a picture by the step of the PDF viewer, around the
+middle of the window; `Ctrl` + wheel zooms around the pointer, and `0` fits it
+again. Zoomed in, the wheel scrolls, and a drag with the middle button or with
+`Space` held pans; a plain drag stays free for `r`. Areas and pins stay on
+their points of the picture, and the zoom stays when the picture changes.
+
 The page is served from its own folder, so its relative links (pictures,
 scripts, data files) work; nothing outside that folder is served. When the
 HTML file changes, the page is loaded again and keeps its scroll position. A
@@ -823,6 +829,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 |---|---|
 | `a` | comment on the selected text, or on the element under the mouse (over a 3D model: on the surface point under the mouse); on the selected comment: edit what you wrote last while the assistant has not seen it, after that reply; on the card of a change: comment on the change |
 | `r` | draw an area on the page and comment on it (a dashed frame); a click with no drag puts a pin at that point instead; `Esc` cancels |
+| `+` / `-` (or `=`), `0`; `Ctrl` + wheel, `Ctrl` `+` / `-` / `0` | a picture: zoom in, zoom out, fit to the window again; a key zooms around the middle of the window, the wheel around the pointer |
 | `Enter` / `Shift` `Enter` / `Esc` | in the comment field: save / new line / cancel |
 | `x` | mark the selected comment done; again opens it |
 | `za` / `zR` / `zM` | open or close the row of the selected comment in the list / open all rows / close all rows |

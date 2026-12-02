@@ -865,16 +865,99 @@ def is_picture(doc):
 
 
 def picture_page(name, src):
-    """Return the page that shows the picture ``name`` (from the URL ``src``), fitted to the window."""
-    return f"""<!DOCTYPE html>
+    """Return the page that shows the picture ``name`` (from the URL ``src``), fitted to the window.
+
+    + / - (or =) and Ctrl+wheel zoom, 0 fits it again; zoomed, the wheel scrolls and the middle
+    button or Space with a drag pans (a plain drag stays free for r). The zoom of the tab is kept
+    when the picture is loaded again.
+    """
+    return (f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{html.escape(name)}</title>
-<style>
-html, body {{ margin: 0; height: 100%; overflow: hidden; background: #2b2d31; }}
-body {{ display: flex; align-items: center; justify-content: center; }}
-#image {{ display: block; max-width: 100vw; max-height: 100vh; object-fit: contain; }}
-</style></head>
-<body><img id="image" src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}"></body></html>
-""".encode()
+<style>""" + PICTURE_CSS + f"""</style></head>
+<body><img id="image" src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}">
+<script>""" + PICTURE_JS + """</script></body></html>
+""").encode()
+
+
+# the page of a picture: fitted (html.fit) or zoomed, with scrollbars thin and dark
+PICTURE_CSS = """
+html { background: #2b2d31; scrollbar-width: thin; scrollbar-color: #55595f #2b2d31; }
+html, body { margin: 0; }
+html { height: 100%; }
+html.fit, html.fit body { overflow: hidden; }
+html.fit body { height: 100%; width: auto; }
+body { display: grid; place-items: center; min-width: 100%; min-height: 100%; width: max-content; }
+html.fit #image { max-width: 100vw; max-height: 100vh; }
+#image { display: block; object-fit: contain; }
+html.pan, html.pan * { cursor: grab !important; }
+"""
+
+# zoom by the same step as the PDF viewer (1.15 a key, the same wheel speed), around the pointer
+# or, for a key, the middle of the window
+PICTURE_JS = """
+(() => {
+  const img = document.getElementById('image'), root = document.documentElement, key = 'jd-zoom:' + location.pathname;
+  let zoom = null, space = false, pan = null;
+  root.classList.add('fit');
+  const fitScale = () => Math.min(1, innerWidth / (img.naturalWidth || 1), innerHeight / (img.naturalHeight || 1));
+  const keep = () => { try { sessionStorage.setItem(key, JSON.stringify(zoom && { zoom, at: centre() })); } catch {} };
+  // the point of the picture (fractions) in the middle of the window
+  const centre = () => { const r = img.getBoundingClientRect(); return [(innerWidth / 2 - r.left) / r.width, (innerHeight / 2 - r.top) / r.height]; };
+  function set(z, x = innerWidth / 2, y = innerHeight / 2, at = null) {
+    const r = img.getBoundingClientRect(), fx = at ? at[0] : (x - r.left) / r.width, fy = at ? at[1] : (y - r.top) / r.height;
+    zoom = z === null ? null : Math.min(32, Math.max(0.05, z));
+    root.classList.toggle('fit', zoom === null);
+    img.style.width = zoom === null ? '' : img.naturalWidth * zoom + 'px';
+    img.style.height = zoom === null ? '' : img.naturalHeight * zoom + 'px';
+    if (zoom === null) scrollTo(0, 0);
+    else {
+      // the same point of the picture under the pointer (or in the middle) as before
+      const n = img.getBoundingClientRect();
+      scrollBy(n.left + fx * n.width - x, n.top + fy * n.height - y);
+    }
+    keep();
+    dispatchEvent(new Event('jd-view'));
+  }
+  const by = (f, x, y) => set((zoom ?? fitScale()) * f, x, y);
+  addEventListener('keydown', e => {
+    if (e.altKey || e.metaKey || e.target.closest?.('textarea, input, select, [contenteditable]')) return;
+    const k = e.key;
+    if (k === '+' || k === '=') by(1.15);
+    else if (k === '-') by(1 / 1.15);
+    else if (k === '0') set(null);
+    else if (k === ' ' && !e.ctrlKey) { space = true; root.classList.add('pan'); }
+    else return;
+    e.preventDefault();
+  });
+  addEventListener('keyup', e => { if (e.key === ' ') { space = false; root.classList.remove('pan'); } });
+  addEventListener('blur', () => { space = false; root.classList.remove('pan'); });
+  addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    by(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+  }, { passive: false });
+  addEventListener('mousedown', e => {
+    if (e.button !== 1 && !(e.button === 0 && space)) return;
+    e.preventDefault();
+    pan = [e.clientX, e.clientY];
+  });
+  addEventListener('mousemove', e => {
+    if (!pan) return;
+    scrollBy(pan[0] - e.clientX, pan[1] - e.clientY);
+    pan = [e.clientX, e.clientY];
+  });
+  addEventListener('mouseup', () => { if (pan) { pan = null; keep(); } });
+  addEventListener('scroll', () => { if (zoom !== null) keep(); });
+  addEventListener('resize', () => { if (zoom === null) dispatchEvent(new Event('jd-view')); });
+  // the zoom of this tab before the picture was loaded again
+  const back = () => {
+    let was = null;
+    try { was = JSON.parse(sessionStorage.getItem(key)); } catch {}
+    if (was?.zoom) set(was.zoom, innerWidth / 2, innerHeight / 2, was.at);
+  };
+  if (img.complete) back(); else img.addEventListener('load', back, { once: true });
+})();
+"""
 
 
 def keep_live_round(doc, number, text):

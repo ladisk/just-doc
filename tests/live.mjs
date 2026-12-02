@@ -966,6 +966,49 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
   check('--read of a picture says area on and pin on <img>', /area: +on <img>, from \((9|10|11)%, (19|20|21)%\) to \((39|40|41)%, (59|60|61)%\)/.test(rdP.stdout)
     && /pin: +on <img>, at \((74|75|76)%, (24|25|26)%\)/.test(rdP.stdout), rdP.stdout + rdP.stderr);
   await shot('12-picture.png');
+  // zoom: + around the middle, Ctrl+wheel around the pointer, 0 fits again; the pin stays on its point of the picture
+  const imgBox = () => ev(`const r = d.getElementById('image').getBoundingClientRect(); return [r.left, r.top, r.width, r.height, w.innerWidth, w.innerHeight]`);
+  const pinOnImage = (id, at) => ev(`const m = d.querySelector('#__jd_dots [data-id="${id}"]'), b = d.getElementById('image').getBoundingClientRect(); if (!m) return null;
+    const r = m.getBoundingClientRect(); return Math.abs(r.left + r.width / 2 - (b.left + ${at[0]} * b.width)) < 3 && Math.abs(r.top + r.height / 2 - (b.top + ${at[1]} * b.height)) < 3`);
+  const fit0 = await imgBox();
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await realKey('+');
+  const z1 = await imgBox();
+  check('+ zooms the picture in by 1.15, around the middle', Math.abs(z1[2] / fit0[2] - 1.15) < 0.01
+    && Math.abs(z1[0] + z1[2] / 2 - fit0[0] - fit0[2] / 2) < 2 && Math.abs(z1[1] + z1[3] / 2 - fit0[1] - fit0[3] / 2) < 2, JSON.stringify([fit0, z1]));
+  check('the pin stays on its point of the zoomed picture', !!(await until(() => pinOnImage(pp?.id, [0.75, 0.25]), 3000)));
+  await realKey('+'); await realKey('+'); await realKey('+'); await realKey('+');
+  // the point of the picture under the pointer stays under it
+  const [fl, ft] = await top(`const F = document.querySelector('iframe.on').getBoundingClientRect(); return [F.left, F.top]`);
+  const zb = await imgBox(), px = zb[0] + zb[2] * 0.3, py = zb[1] + zb[3] * 0.4;
+  const fracAt = async () => { const b = await imgBox(); return [(px - b[0]) / b[2], (py - b[1]) / b[3], b[2]]; };
+  const fa = await fracAt();
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fl + px, y: ft + py });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: fl + px, y: ft + py, deltaX: 0, deltaY: -240, modifiers: 2 });
+  await sleep(300);
+  const fb = await fracAt();
+  check('Ctrl+wheel zooms around the pointer', fb[2] > fa[2] * 1.2 && Math.abs(fb[0] - fa[0]) < 0.01 && Math.abs(fb[1] - fa[1]) < 0.01, JSON.stringify([fa, fb]));
+  check('zoomed beyond the window, the picture scrolls', !!(await ev(`return d.documentElement.scrollWidth > w.innerWidth && w.scrollX > 0 && w.getComputedStyle(d.documentElement).overflow !== 'hidden'`)));
+  check('the pin follows the zoom and the scroll', !!(await until(() => pinOnImage(pp?.id, [0.75, 0.25]), 3000)));
+  // a drag with the middle button pans
+  const sx0 = await ev(`return [w.scrollX, w.scrollY]`);
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: fl + px, y: ft + py, button: 'middle', buttons: 4, clickCount: 1 });
+  for (let k = 1; k <= 4; k++) await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fl + px + 15 * k, y: ft + py + 10 * k, button: 'middle', buttons: 4 });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fl + px + 60, y: ft + py + 40, button: 'middle', buttons: 0, clickCount: 1 });
+  const sx1 = await ev(`return [w.scrollX, w.scrollY]`);
+  check('a drag with the middle button pans', Math.abs(sx0[0] - sx1[0] - 60) < 2 && Math.abs(sx0[1] - sx1[1] - 40) < 2, JSON.stringify([sx0, sx1]));
+  // the card stays inside the window of the page after a pan sideways (only up and down it scrolls with its pin)
+  await ev(`const m = d.querySelector('#__jd_dots [data-id="${pp?.id}"]').getBoundingClientRect(); w.scrollTo(w.scrollX, w.scrollY + m.top - w.innerHeight / 2); return 1`);
+  const cardIn = () => ev(`const c = d.querySelector('#__jd_card .card')?.getBoundingClientRect(), W = d.documentElement.clientWidth, H = d.documentElement.clientHeight;
+    return !!c && c.left >= 0 && c.right <= W && c.top >= 0 && c.bottom <= H`);
+  check('the card stays inside the window of the zoomed picture', !!(await until(cardIn, 2000)),
+    await ev(`const c = d.querySelector('#__jd_card .card')?.getBoundingClientRect(); return JSON.stringify([c?.left, c?.right, c?.top, c?.bottom, d.documentElement.clientWidth, d.documentElement.clientHeight])`));
+  await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: fl + 100, y: ft + 100, button: 'middle', buttons: 4, clickCount: 1 });
+  for (let k = 1; k <= 4; k++) await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fl + 100 + 40 * k, y: ft + 100, button: 'middle', buttons: 4 });
+  await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fl + 260, y: ft + 100, button: 'middle', buttons: 0, clickCount: 1 });
+  check('after a pan to the side the card is still inside the window', !!(await until(cardIn, 2000)));
+  await shot('12b-picture-zoomed.png');
+  const zoomedW = (await imgBox())[2] / 400;
   // the picture changed, to another size: it is loaded again (not from the cache) and the area stays at its place on it
   writePng(pic, 300, 450);
   utimesSync(pic, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
@@ -973,6 +1016,13 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     (await ev(`const i = d.getElementById('image'); return i?.complete && i.naturalWidth === 300 && i.naturalHeight === 450`))
     && await areaAt(pa?.id, '#image', pa?.anchor?.rect), 15000)));
   await shot('13-picture-changed.png');
+  check('the zoom stays when the picture changes', Math.abs((await imgBox())[2] / 300 - zoomedW) < 0.01, JSON.stringify([await imgBox(), zoomedW]));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await realKey('0');
+  const f2 = await imgBox();
+  check('0 fits the picture again', Math.abs(f2[2] - 300 * Math.min(1, f2[4] / 300, f2[5] / 450)) < 1
+    && !!(await ev(`return w.scrollX === 0 && w.scrollY === 0 && d.documentElement.classList.contains('fit')`)), JSON.stringify(f2));
+  check('after 0 the area is still at its place', !!(await until(() => areaAt(pa?.id, '#image', pa?.anchor?.rect), 3000)));
   const exP = spawnSync(venv, [pic, '--export'], { encoding: 'utf8' });
   check('--export of a picture fails clearly', exP.status === 2 && /picture cannot be exported/.test(exP.stderr), exP.stderr);
   // a picture of the other machine, through the forward

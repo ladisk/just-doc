@@ -36,8 +36,9 @@ try {
   for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(site, `${n}.html`), `<!doctype html><title>${n}</title>${n}`);
   const env = build => ({ ...process.env, PATH: `${noHc}:${process.env.PATH}`, XDG_CACHE_HOME: join(tmp, 'cache'),
     XDG_CONFIG_HOME: join(tmp, 'config'), HC_TERMINAL_ID: '', JUST_DOC_BUILD: build || '', WAYLAND_DISPLAY: '', DISPLAY: '' });
-  const jd = (port, ...a) => spawnSync(py, ['-c', 'import just_doc; just_doc.main()', ...a, '--port', String(port), '--no-window'],
-    { cwd: repo, env: env(), encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const jdIn = (extra, port, ...a) => spawnSync(py, ['-c', 'import just_doc; just_doc.main()', ...a, '--port', String(port), '--no-window'],
+    { cwd: repo, env: { ...env(), ...extra }, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const jd = (port, ...a) => jdIn({}, port, ...a);
   const tabs = async port => (await (await fetch(`http://127.0.0.1:${port}/api/tabs`)).json());
   const up = async port => { try { await tabs(port); return true; } catch { return false; } };
   const pidOf = port => +(spawnSync('sh', ['-c', `ss -ltnpH 'sport = :${port}' | grep -o 'pid=[0-9]*' | head -1`], { encoding: 'utf8' }).stdout.trim().slice(4));
@@ -48,13 +49,16 @@ try {
 
   // 1. no just-doc running: the command returns at once and leaves one in the background
   const t0 = Date.now();
-  let r = jd(P, join(site, 'a.html'), '--live');
+  // started from a terminal of hc: the marks by which hc ends the programs of that terminal stay behind
+  let r = jdIn({ HC_SCOPE: 'test-scope', OSC7577_TOKEN: 'test-token' }, P, join(site, 'a.html'), '--live');
   const took = Date.now() - t0;
   check('a command with no just-doc running returns promptly', r.status === 0 && took < 10000, `${r.status} ${took} ms ${r.stdout}${r.stderr}`);
   check('and the page is open in a just-doc that runs on', (await tabs(P)).tabs.map(t => t.name).join() === 'a.html', r.stdout);
   const pid = pidOf(P);
   check('that just-doc has a session of its own', pid > 0 && sid(pid) === pid, `${pid} ${pid && sid(pid)}`);
   check('the log records its start', /pid \d+ start: /.test(logOf(P)), logOf(P));
+  const marks = pid > 0 ? readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(v => /^(HC_SCOPE|OSC7577_TOKEN)=/.test(v)) : ['?'];
+  check('it does not carry the hc marks of the terminal it was started from (hc would end it with the terminal)', marks.length === 0, marks.join());
 
   // 2. a --wait that started the just-doc, killed with its whole process group
   const w = spawn(py, ['-c', 'import just_doc; just_doc.main()', join(site, 'b.html'), '--live', '--wait', '--port', String(P + 1), '--no-window'],
@@ -116,8 +120,11 @@ try {
   const old = spawnSync(py, ['-c', 'import just_doc; just_doc.main()', join(site, 'a.html'), '--live', '--port', String(P + 2), '--no-window'],
     { cwd: repo, env: env('old-build'), encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
   check('a just-doc of another version runs', old.status === 0 && (await tabs(P + 2)).version === 'old-build', old.stdout + old.stderr);
+  const t7 = Date.now();
   r = jd(P + 2, join(site, 'd.html'), '--live');
+  const tookUpd = Date.now() - t7;
   const upd = await tabs(P + 2);
+  check('the update takes under 3 s and the old one stops by itself', tookUpd < 3000 && !/did not stop/.test(logOf(P + 2)), `${tookUpd} ms ${logOf(P + 2)}`);
   check('a command of this version updates it, with the tabs', upd.version !== 'old-build' && upd.tabs.length === 2, r.stderr);
   check('the log has its restart, the exit of the old one and the start of the new one',
     /exit: stopped by a just-doc of another version[\s\S]*restart: old-build -> [\s\S]*start: .*1 tab\(s\) restored/.test(logOf(P + 2))
@@ -127,10 +134,23 @@ try {
   spawnSync(py, ['-c', `import just_doc\nfor i in range(250): just_doc.log(${P}, f"line {i}")`], { cwd: repo, env: env() });
   const lines = logOf(P).trim().split('\n');
   check('the log keeps its last 200 lines', lines.length === 200 && lines.at(-1).endsWith('line 249'), lines.length);
+
+  // 9. --wait and --read say once when the guide changed since this terminal ran --guide
+  const g1 = { HC_TERMINAL_ID: 'g1' };
+  const note = /the guide changed since you read it/;
+  jdIn(g1, P + 3, '--guide');
+  r = jdIn(g1, P + 3, join(site, 'a.html'), '--live', '--read');
+  check('after --guide: no note', r.status === 0 && !note.test(r.stdout + r.stderr), r.stdout + r.stderr);
+  const gfile = join(cache, 'guide-read.json');
+  writeFileSync(gfile, JSON.stringify({ ...JSON.parse(readFileSync(gfile, 'utf8')), g1: 'old' }));
+  r = jdIn(g1, P + 3, join(site, 'a.html'), '--live', '--read');
+  check('a guide changed since: --read says so', r.status === 0 && note.test(r.stdout), r.stdout + r.stderr);
+  r = jdIn(g1, P + 3, join(site, 'a.html'), '--live', '--read');
+  check('once', r.status === 0 && !note.test(r.stdout + r.stderr), r.stdout + r.stderr);
 } catch (e) {
   check('test run', false, e.stack || String(e));
 } finally {
-  for (const port of [P, P + 1, P + 2]) { try { await fetch(`http://127.0.0.1:${port}/api/quit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {} }
+  for (const port of [P, P + 1, P + 2, P + 3]) { try { await fetch(`http://127.0.0.1:${port}/api/quit`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {} }
   for (const p of procs) { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }
   await sleep(1500);
   rmSync(tmp, { recursive: true, force: true });

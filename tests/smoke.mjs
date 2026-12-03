@@ -1,6 +1,6 @@
 // Smoke test of the viewer in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, copyFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -183,6 +183,31 @@ try {
   await sleep(600);
   const beside = await ev(`const c=d.querySelector('.pg .card'), pg=c?.parentElement; return c ? [c.offsetLeft >= pg.offsetWidth, pg.getBoundingClientRect().left] : null`);
   check('the card stands beside the page, which moved left', beside?.[0] && beside[1] > 0, JSON.stringify(beside));
+  // a file just-doc cannot show is refused; a PDF the window cannot show is not a silent success
+  const runf = (file, ...a) => spawnSync('uv', ['run', '--project', repo, 'just-doc', file, ...a, '--port', String(SP), '--no-window'],
+    { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+  const docx = join(tmp, 'notes.docx');
+  writeFileSync(docx, 'not a document just-doc shows');
+  let r = runf(docx);
+  check('a file of another type is refused, status 1', r.status === 1 && /cannot show notes\.docx/.test(r.stderr), `${r.status} ${r.stderr}`);
+  const bad = join(tmp, 'broken.pdf');
+  writeFileSync(bad, '%PDF-1.4 this is no PDF');
+  r = runf(bad);
+  check('a broken PDF: the command says the window cannot show it, status 1',
+    r.status === 1 && /window cannot show broken\.pdf/.test(r.stderr), `${r.status} ${r.stdout} ${r.stderr}`);
+  const badTab = (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'broken.pdf');
+  check('its tab notes the error', !!badTab?.load, JSON.stringify(badTab));
+  const shownErr = await until(async () => (await cmd('Runtime.evaluate', { expression:
+    `document.querySelector('iframe[src*="${badTab?.id}"]')?.contentDocument?.getElementById('loaderror')?.textContent`, returnByValue: true })).result?.value, 5000);
+  check('the tab shows the error instead of a blank page', /cannot be shown/.test(shownErr || ''), shownErr);
+  r = runf(bad, '--read');
+  check('--read prints that the window cannot show it', r.status === 0 && /window cannot show broken\.pdf/.test(r.stdout), r.stdout + r.stderr);
+  r = runf(bad, '--wait', '--timeout', '20');
+  check('--wait ends with the error, status 1', r.status === 1 && /window cannot show broken\.pdf/.test(r.stderr), `${r.status} ${r.stdout} ${r.stderr}`);
+  // fixed: the window loads it again and the error is gone
+  spawnSync('uv', ['run', '--project', repo, 'python', '-c', `from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(200, 200); w.write(${JSON.stringify(bad)})`], { cwd: repo });
+  check('the fixed file is shown, the error gone', !!(await until(async () =>
+    (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'broken.pdf')?.load === '', 15000)));
   check('no uncaught exceptions during the run', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

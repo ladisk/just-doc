@@ -177,6 +177,16 @@ yourself (no http server, no port) and never send the author a URL instead.
    your turn without one: an idle session does not notice a Ctrl+Enter, and
    the author waits in vain.
 
+   When the window cannot show the document (a broken PDF, a picture that
+   cannot be decoded, a page whose file is gone), the command that opened it,
+   --wait and --read say "the window cannot show FILE" with the reason, and
+   --wait ends with status 1: the author sees only that error. Fix the file
+   (the window loads it again by itself) and run the command again. Files of
+   other types than PDF, markdown, HTML and pictures are refused at once.
+
+   When a command prints "the guide changed since you read it", run
+   just-doc --guide again and follow the new version.
+
 2. Read the comments. Each one looks like this:
 
        [3] p. 12  chapter.tex:140
@@ -859,6 +869,30 @@ def kept_live(doc, what):
     return cache_dir() / f"{name}.{what}"
 
 
+def cannot_show(doc):
+    """Return why just-doc cannot show the file ``doc``, or None when it can.
+
+    It shows a PDF (also one without the .pdf ending), a markdown or an HTML file and
+    the pictures of PICTURES.
+    """
+    doc = Path(doc)
+    if doc.suffix.lower() in (".pdf",) + MARKDOWN + HTML + PICTURES:
+        return None
+    try:
+        with open(doc, "rb") as f:
+            if f.read(5) == b"%PDF-":
+                return None
+    except OSError:
+        pass
+    return (f"just-doc cannot show {doc.name}: it shows a PDF, a markdown file (.md), an HTML file "
+            f"(.html) or a picture ({' '.join(PICTURES)})")
+
+
+def tab_key(doc, live=False):
+    """Return the id of the tab of ``doc`` (``live``: as a live page) in a just-doc: see Tabs.open."""
+    return hashlib.sha1((str(doc) + ("\0live" if live else "")).encode()).hexdigest()[:10]
+
+
 def is_picture(doc):
     """Whether ``doc`` is a picture (shown live on a page of its own)."""
     return Path(doc).suffix.lower() in PICTURES
@@ -876,6 +910,15 @@ def picture_page(name, src):
 <style>""" + PICTURE_CSS + f"""</style></head>
 <body><img id="image" src="{html.escape(src, quote=True)}" alt="{html.escape(name, quote=True)}">
 <script>""" + PICTURE_JS + """</script></body></html>
+""").encode()
+
+
+def error_page(name, error):
+    """Return the page a tab shows when its document ``name`` cannot be shown: the ``error``."""
+    return (f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{html.escape(name)} – not shown</title>
+<style>body {{ font: 15px/1.5 system-ui, sans-serif; margin: 3em; color: #b3261e; }} pre {{ white-space: pre-wrap; color: inherit; }}</style>
+</head><body><h2>{html.escape(name)} cannot be shown</h2><pre>{html.escape(error)}</pre></body></html>
 """).encode()
 
 
@@ -956,6 +999,23 @@ PICTURE_JS = """
     if (was?.zoom) set(was.zoom, innerWidth / 2, innerHeight / 2, was.at);
   };
   if (img.complete) back(); else img.addEventListener('load', back, { once: true });
+  // tell just-doc whether the picture shows (only the page of the picture itself, not an earlier
+  // version of it): a picture that cannot be decoded is an error that --wait and --read print
+  const report = error => {
+    if (!/[?&]raw=/.test(img.getAttribute('src') || '')) return;
+    const id = location.pathname.split('/').slice(-2)[0];
+    fetch('../../api/load?d=' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ error }) }).catch(() => {});
+  };
+  const broken = () => {
+    const note = document.createElement('div');
+    note.id = 'jd-error';
+    note.style.cssText = 'color:#ffb4ab;font:15px/1.5 system-ui,sans-serif;padding:3em';
+    note.textContent = img.alt + ' cannot be shown: the picture cannot be decoded';
+    img.replaceWith(note);
+    report('the picture cannot be decoded: ' + img.alt);
+  };
+  img.decode().then(() => report(null), () => { if (!img.naturalWidth) broken(); });
 })();
 """
 
@@ -1131,6 +1191,9 @@ class Tabs:
         self.exit_reason = None  # why this just-doc stops, for its log (see serve)
         self.opening = 0     # until when (time.monotonic) a window that this just-doc opened is still starting
         self.changed = threading.Condition()
+        self.load = {}       # id -> (the error of the window with the document, or "" when it shows it; the file time then)
+        self.stopping = False  # set when this just-doc stops: the windows are let go, to connect to the next one
+        self.poke = threading.Event()  # set when a window connects: watch_remote looks at once
         self.labels = {}     # hc terminal -> the just-doc label it was given last ("live", "waiting")
         self.hc = queue.Queue()  # hc label commands, run in order by one thread, so that opening never waits
 
@@ -1168,8 +1231,10 @@ class Tabs:
 
     def open(self, doc, live=False, terminal=None):
         # a page shown live is another tab than the same page as a PDF
-        key = hashlib.sha1((str(doc) + ("\0live" if live else "")).encode()).hexdigest()[:10]
+        key = tab_key(doc, live)
         with self.changed:
+            if key not in self.docs:
+                self.load.pop(key, None)
             self.docs[key] = doc
             if live:
                 self.live.add(key)
@@ -1231,6 +1296,37 @@ class Tabs:
                 info["file"], info["rev"] = stamp, rev
                 self.version += 1
                 self.changed.notify_all()
+
+    def _mtime(self, key):
+        try:
+            return self.docs[key].stat().st_mtime
+        except (KeyError, OSError):
+            return 0
+
+    def set_load(self, key, error, keep=False):
+        """Note how a window loaded the document ``key``: ``error``, or "" (None) when it shows it.
+
+        ``keep``: an error noted already for the file as it is now stays (the server's own
+        message, such as pandoc's, says more than the viewer's). Return the error noted, or None.
+        """
+        with self.changed:
+            if key not in self.docs:
+                return None
+            old = self.load_error(key)
+            if error and keep and old:
+                return old
+            if self.load.get(key) != (error or "", self._mtime(key)):
+                self.load[key] = (error or "", self._mtime(key))
+                self.version += 1
+                self.changed.notify_all()
+            return error or None
+
+    def load_error(self, key):
+        """Return the error of the window with the document ``key``, while its file is as it was then; else None."""
+        got = self.load.get(key)
+        if not got or not got[0] or self._mtime(key) != got[1]:
+            return None
+        return got[0]
 
     def shown(self):
         """The number of windows, counting one that is still starting, so that no command opens a second one."""
@@ -1360,7 +1456,7 @@ class Tabs:
             try:
                 while self.handed.get(key, 0) <= self.taken.get(key, 0):
                     left = end - time.monotonic()
-                    if left <= 0 or key not in self.docs or gone():
+                    if left <= 0 or key not in self.docs or gone() or self.load_error(key):
                         return False
                     self.changed.wait(min(left, 1.0))
                 self.taken[key] = self.handed[key]
@@ -1369,7 +1465,9 @@ class Tabs:
                 self.waiting[key] -= 1
                 self.left[key] = time.monotonic()
                 # a --wait asks again within 3 s (see listens); only after that is the terminal live again
-                threading.Timer(3.2, self._relabel_later).start()
+                timer = threading.Timer(3.2, self._relabel_later)
+                timer.daemon = True
+                timer.start()
 
     def _relabel_later(self):
         with self.changed:
@@ -1417,7 +1515,9 @@ class Tabs:
                          "file": self.stamp[key], "waiting": self.listens(key), "waits": self.waiting.get(key, 0),
                          # a Ctrl+Enter that no --wait has taken yet
                          "pending": self.handed.get(key, 0) > self.taken.get(key, 0),
-                         "terminal": self.terms.get(key), "root": self.roots[key]})
+                         "terminal": self.terms.get(key), "root": self.roots[key],
+                         # how the window loaded it: null not yet, "" shown, else the error the author sees
+                         "load": self.load_error(key) or ("" if key in self.load else None)})
         groups = group_tabs(tabs)
         # build: the window loads itself again when just-doc was updated (restarted with another version)
         return {"tabs": tabs, "groups": groups, "focus": self.focus, "opened": self.opened, "quit": self.quit,
@@ -1574,30 +1674,47 @@ class Forwards:
         self.open.pop((target, remote), None)
 
     def reap(self, everything=False):
-        """Close the forwards that were not used for ten minutes, or all of them."""
-        with self.lock:
+        """Close the forwards that were not used for ten minutes, or all of them.
+
+        All of them is for a just-doc that stops: it waits at most 2 s for a forward that is
+        being made (watch_remote, to a machine that does not answer).
+        """
+        if not self.lock.acquire(timeout=2 if everything else -1):
+            return
+        try:
             for (target, remote), fwd in list(self.open.items()):
                 if everything or (fwd[0] and fwd[0].poll() is not None) or time.monotonic() - fwd[2] > self.IDLE:
                     try:
                         self._close(target, remote, fwd)
                     except (OSError, subprocess.TimeoutExpired):
                         self.open.pop((target, remote), None)
+        finally:
+            self.lock.release()
 
 
 def watch_remote(tabs):
-    """Look every two seconds whether a remote document changed, while a window is open; close idle forwards."""
+    """Look whether a document of another machine changed, and whether a --wait there waits; close idle forwards.
+
+    Every 2 s while a window is open, every 10 s without one (the light of the tab, the hc
+    labels and the session stay right), and at once when a window connects. A machine that
+    did not answer is asked again only after 30 s.
+    """
+    failed = {}   # id -> when its machine last did not answer (time.monotonic)
     while True:
-        time.sleep(2)
+        tabs.poke.wait(2 if tabs.windows else 10)
+        tabs.poke.clear()
         tabs.forwards.reap()
-        if not tabs.windows:
-            continue
         for key, info in list(tabs.remote.items()):
+            if time.monotonic() - failed.get(key, -60) < 30:
+                continue
             try:
                 local = tabs.forwards.port(info["target"], info["port"])
                 state = ask(f"http://127.0.0.1:{local}/api/tabs", timeout=3)
                 tab = next(t for t in state["tabs"] if t["id"] == info["id"])
             except Exception:  # noqa: BLE001
+                failed[key] = time.monotonic()
                 continue
+            failed.pop(key, None)
             tabs.remote_file(key, tab["file"], tab.get("rev", 0),
                              (bool(tab.get("waiting")), tab.get("waits", 0), bool(tab.get("pending"))))
 
@@ -1611,7 +1728,7 @@ def plotly_bundle():
 
 # the requests of the viewer that a PDF of another machine answers there
 REMOTE_ROUTES = ("/doc", "/api/info", "/api/annotations", "/api/done", "/api/rounds", "/api/before",
-                 "/api/export", "/api/pdf", "/api/reply")
+                 "/api/export", "/api/pdf", "/api/reply", "/api/load")
 
 
 def make_handler(tabs):
@@ -1652,12 +1769,17 @@ def make_handler(tabs):
             self.end_headers()
             with tabs.changed:
                 tabs.windows += 1
+            # the pages of other machines are looked at now, not in up to 10 s (see watch_remote)
+            tabs.poke.set()
             sent = seen = None
             try:
                 while True:
                     with tabs.changed:
-                        if seen == tabs.version:
+                        if seen == tabs.version and not tabs.stopping:
                             tabs.changed.wait(2)
+                        if tabs.stopping:
+                            # this just-doc stops: the window connects to the next one
+                            break
                         seen, listing = tabs.version, tabs.listing()
                     if listing != sent:
                         self.wfile.write(f"data: {json.dumps(listing, ensure_ascii=False)}\n\n".encode("utf-8"))
@@ -1698,6 +1820,7 @@ def make_handler(tabs):
                 else:
                     self._send(200, body, "text/html; charset=utf-8")
                 return
+            main = doc is not None and rel == doc.name
             try:
                 base = doc.parent.resolve()
                 file = (base / rel).resolve()
@@ -1705,8 +1828,16 @@ def make_handler(tabs):
                     raise ValueError
                 body = file.read_bytes()
             except (AttributeError, OSError, ValueError):
+                if main:
+                    # the page itself: the tab says so, and so do --wait and --read
+                    error = f"the file is not there: {doc}"
+                    tabs.set_load(key, error)
+                    self._send(404, error_page(doc.name, error), "text/html; charset=utf-8")
+                    return
                 self._json(404, {"error": "not found"})
                 return
+            if main and not is_picture(doc):
+                tabs.set_load(key, "")
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if is_picture(doc) and file == doc.resolve() and "raw" not in query:
                 # the page of a picture; the file time in the address of the picture makes a changed picture load anew
@@ -1805,7 +1936,9 @@ def make_handler(tabs):
             elif route == "/doc":
                 try:
                     body = shown_pdf(doc).read_bytes()
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
+                    # the viewer shows it, and so do --wait and --read (see /api/load)
+                    tabs.set_load(key, str(exc) if isinstance(exc, RuntimeError) else f"the file cannot be read: {exc}")
                     self._json(500, {"error": str(exc)})
                     return
                 self._send(200, body, "application/pdf")
@@ -1843,7 +1976,8 @@ def make_handler(tabs):
                     # the comments that the --wait prints now: the window shows them as seen
                     mark_seen(doc, key in tabs.live)
                     tabs.touch(key)
-                self._json(200, {"done": done})
+                # the window could not show the document: the author cannot comment on it
+                self._json(200, {"done": done, "error": None if done else tabs.load_error(key)})
             else:
                 super().do_GET()
 
@@ -1891,6 +2025,8 @@ def make_handler(tabs):
                     live = live or is_picture(new)
                     if not new.is_file():
                         raise ValueError(f"not found: {new}")
+                    if cannot_show(new):
+                        raise ValueError(cannot_show(new))
                     if live and new.suffix.lower() not in HTML + PICTURES:
                         raise ValueError("only an HTML file or a picture can be shown live")
                     if not live:
@@ -1904,7 +2040,20 @@ def make_handler(tabs):
                         # the command opens a window now: a command right after it counts it as open
                         tabs.opening = time.monotonic() + 20
                 tabs.open(new, live, terminal)
-                self._json(200, {"ok": True, "windows": windows})
+                # connected: the windows that will load it now (the command waits briefly for the result)
+                self._json(200, {"ok": True, "windows": windows, "connected": tabs.windows, "id": tab_key(new, live)})
+                return
+            if route == "/api/load":
+                # the viewer of a document: it could not show it (error), or shows it (null); JSON only, as /api/open
+                if self.headers.get("Content-Type") != "application/json" or key not in tabs.docs:
+                    self._json(400, {"error": "JSON and an open document expected"})
+                    return
+                try:
+                    error = self._body().get("error")
+                except (ValueError, AttributeError) as exc:
+                    self._json(400, {"error": str(exc)})
+                    return
+                self._json(200, {"error": tabs.set_load(key, str(error)[:2000] if error else None, keep=True)})
                 return
             if route == "/api/focus":
                 # the tab of the document that a terminal opened or changed last; JSON only, as above
@@ -1960,7 +2109,9 @@ def make_handler(tabs):
                     while tabs.hc.unfinished_tasks and time.monotonic() < end:
                         time.sleep(0.05)
                     server.shutdown()
-                threading.Timer(0.7, stop).start()
+                timer = threading.Timer(0.7, stop)
+                timer.daemon = True
+                timer.start()
                 return
             if route == "/api/stop":
                 # a newer just-doc takes over (see restart): stop without closing the windows, which
@@ -1970,7 +2121,8 @@ def make_handler(tabs):
                     return
                 tabs.exit_reason = "stopped by a just-doc of another version, which takes over"
                 self._json(200, {"ok": True})
-                threading.Timer(0.2, self.server.shutdown).start()
+                # at once: serve() then closes the port, so the new one can start (see restart)
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             if route == "/api/close":
                 tabs.close(key)
@@ -2060,7 +2212,7 @@ def open_window(url):
             # which a newer version replaces, and the command or popup that started either
             if not systemd_service([exe, f"--app={url}"], "just-doc window"):
                 subprocess.Popen([exe, f"--app={url}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
+                                 start_new_session=True, env=detached_env())
             return
     webbrowser.open(url)
 
@@ -2135,6 +2287,17 @@ def busy(state):
     return any(t.get("waits", t.get("waiting")) for t in state.get("tabs", []) if not t.get("remote"))
 
 
+# the marks of the hc terminal a command runs in, which a process of its own must not carry: hc
+# ends every process with its HC_SCOPE (hangup, then terminate) when that terminal's holder goes,
+# as an hc popup's does when it closes, also one in a systemd service of its own
+TERMINAL_MARKS = ("HC_SCOPE", "OSC7577_TOKEN", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET")
+
+
+def detached_env():
+    """The environment of a process of its own (see detach): this one without TERMINAL_MARKS."""
+    return {k: v for k, v in os.environ.items() if k not in TERMINAL_MARKS}
+
+
 def detach(code):
     """Run ``python -c code`` of this just-doc as a process of its own, which outlives the command.
 
@@ -2148,18 +2311,27 @@ def detach(code):
     if systemd_service(py, "just-doc"):
         return None
     return subprocess.Popen(py, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+                            start_new_session=True, env=detached_env())
 
 
 def systemd_service(argv, description):
     """Start ``argv`` as a user systemd service of its own; False without a user systemd.
 
     The service starts with an empty environment: it gets this one (names only, so the
-    values are not on the command line) and this directory.
+    values are not on the command line) and this directory, without the marks of the
+    hc terminal (TERMINAL_MARKS) and without values systemd refuses (not UTF-8), which
+    would make it fail and the process start under the command after all.
     """
     if not (sys.platform.startswith("linux") and shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR")):
         return False
-    names = [k for k in os.environ if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)]
+
+    def usable(value):
+        try:
+            value.encode("utf-8")
+            return True
+        except UnicodeEncodeError:
+            return False
+    names = [k for k, v in detached_env().items() if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) and usable(v)]
     try:
         res = subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "--same-dir",
                               f"--description={description}", "-p", "StandardOutput=null", "-p", "StandardError=null"]
@@ -2242,6 +2414,7 @@ def restart(url, state):
             log(port, f"restart: dropped {', '.join(gone)} (a page of another machine in a just-doc too old to say how to reach it)")
     save_session(port, session)
     log(port, f"restart: {state.get('version')} -> {VERSION}, {len(session)} tab(s), by pid {os.getpid()}")
+    began = time.monotonic()
     try:
         ask(url + ("api/stop" if newer else "api/quit"), {}, timeout=5)
     except Exception:  # noqa: BLE001
@@ -2270,6 +2443,7 @@ def restart(url, state):
         except Exception:  # noqa: BLE001
             continue
         if got.get("version") == VERSION:
+            log(port, f"restart: the new just-doc answers after {time.monotonic() - began:.1f} s")
             kept = len(got.get("tabs", []))
             print(f"just-doc: updated the running just-doc at {url} to this version ({kept} tab(s) kept"
                   + (f", {len(session) - kept} dropped, see {cache_dir() / f'server-{port}.log'}" if kept < len(session) else "")
@@ -2338,8 +2512,8 @@ def update_when_idle(url):
 def hand_over(url, doc, live=False, terminal=None, opens=False, checked=False):
     """Open ``doc`` as a tab of the just-doc that runs at ``url``.
 
-    Returns the number of windows it has, or None when no just-doc answers there.
-    ``opens``: the command opens a window when there is none; ``checked``: the just-doc
+    Returns the answer of the just-doc (``windows``: the number of its windows, ``id``: the
+    tab), or None when no just-doc answers there. ``opens``: the command opens a window when there is none; ``checked``: the just-doc
     there was found and updated already (see server_url).
     """
     if not checked:
@@ -2352,9 +2526,83 @@ def hand_over(url, doc, live=False, terminal=None, opens=False, checked=False):
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read())["windows"]
+            return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         raise RuntimeError(json.loads(exc.read()).get("error", str(exc))) from exc
+
+
+def load_result(url, key, seconds=3):
+    """Wait up to ``seconds`` for the window of the just-doc at ``url`` to load the tab ``key``.
+
+    Return the error it had, or None: shown, or no result in time.
+    """
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            tab = next((t for t in ask(url + "api/tabs", timeout=2).get("tabs", []) if t["id"] == key), None)
+        except Exception:  # noqa: BLE001
+            return None
+        if tab is None or tab.get("load") is not None:
+            return tab and tab.get("load") or None
+        time.sleep(0.1)
+    return None
+
+
+def window_error(doc, port, live=False):
+    """Return the error the window of a running just-doc has with ``doc`` (not shown to the author), or None."""
+    first = port or PORT
+    for candidate in range(first, first + 20):
+        try:
+            state = ask(f"http://127.0.0.1:{candidate}/api/tabs", timeout=1)
+        except Exception:  # noqa: BLE001
+            continue
+        for tab in state.get("tabs", []) if state.get("app") == "just-doc" else []:
+            if tab["path"] == str(doc) and bool(tab.get("live")) == live and not tab.get("remote") and tab.get("load"):
+                return tab["load"]
+    return None
+
+
+def not_shown(doc, error):
+    """The message for a document that the window cannot show: the author does not see it."""
+    return (f"just-doc: the window cannot show {doc.name}: {error}\n"
+            "The author sees this error instead of the document and cannot comment on it. "
+            "Fix the file (the window loads it again by itself) and run the command again.")
+
+
+GUIDE_HASH = hashlib.sha1(GUIDE.encode()).hexdigest()[:10]
+
+
+def guide_reader():
+    """Who reads the guide: the hc terminal of the assistant (each assistant runs in one), else this machine."""
+    return os.environ.get("HC_TERMINAL_ID") or "machine"
+
+
+def guide_read(mark=False):
+    """Note that the assistant read this GUIDE (``mark``), or return a line once when it read an older one.
+
+    The hashes are kept per reader (guide_reader) in ``cache_dir()/guide-read.json``.
+    """
+    path, reader = cache_dir() / "guide-read.json", guide_reader()
+    try:
+        seen = json.loads(path.read_text(encoding="utf-8"))
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    if seen.get(reader) == GUIDE_HASH:
+        return ""
+    seen.pop(reader, None)
+    seen[reader] = GUIDE_HASH
+    # the last 200 readers
+    seen = dict(list(seen.items())[-200:])
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(seen, f)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    return "" if mark else "just-doc: the guide changed since you read it; run just-doc --guide"
 
 
 def ask(url, body=None, timeout=5):
@@ -2435,12 +2683,15 @@ def wait(doc, port, window, as_json, limit, live=False):
             print("no Ctrl+Enter yet; run the same command again to keep waiting")
             sys.exit(2)
         try:
-            if ask(f"{url}api/wait?d={key}&s={left:.0f}", timeout=60)["done"]:
-                break
+            got = ask(f"{url}api/wait?d={key}&s={left:.0f}", timeout=60)
         except RuntimeError as exc:
             raise RuntimeError("the tab was closed") from exc
         except OSError as exc:
             raise RuntimeError("just-doc was stopped") from exc
+        if got["done"]:
+            break
+        if got.get("error"):
+            raise RuntimeError(not_shown(doc, got["error"]))
     if live:
         read_live(doc, as_json, only_open=True)
     else:
@@ -2458,7 +2709,12 @@ def open_doc(doc, port, window, live=False, quiet=False):
         shown_pdf(doc)
     url, _, started = server_url(port, start=True, needs=["live"] if live else [])
     opens = window and has_display()
-    windows = hand_over(url, doc, live, os.environ.get("HC_TERMINAL_ID") or None, opens=opens, checked=True)
+    got = hand_over(url, doc, live, os.environ.get("HC_TERMINAL_ID") or None, opens=opens, checked=True)
+    windows = got["windows"]
+    # a window that is open loads it now: an error there (a broken file) is not kept from the assistant
+    error = load_result(url, got["id"]) if got.get("connected") and got.get("id") else None
+    if error:
+        raise RuntimeError(not_shown(doc, error))
     if not quiet:
         how = "just-doc started in the background" if started else "new tab in the running just-doc"
         print(f"{doc.name}: {url}  ({how}{'' if live else ', comments -> ' + comments_path(doc).name})")
@@ -2490,7 +2746,7 @@ def serve(doc, port, window, live=False, session=None, exact=False, locked=False
     port = server.server_address[1]
     dropped = getattr(tabs, "dropped", [])
     log(port, f"start: {VERSION}, {len(tabs.docs)} tab(s)" + (" restored" if session else "")
-        + (f", dropped: {'; '.join(dropped)}" if dropped else ""))
+        + (f", dropped: {'; '.join(dropped)}" if dropped else "") + f", in {own_unit()}")
     threading.Thread(target=watch_remote, args=(tabs,), daemon=True).start()
     threading.Thread(target=tabs.keep_session, args=(port,), daemon=True).start()
 
@@ -2510,7 +2766,8 @@ def serve(doc, port, window, live=False, session=None, exact=False, locked=False
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
     try:
-        server.serve_forever()
+        # shutdown() (q y, a newer just-doc) ends it within 0.2 s
+        server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
         tabs.exit_reason = "SIGINT"
     except SystemExit:
@@ -2519,8 +2776,38 @@ def serve(doc, port, window, live=False, session=None, exact=False, locked=False
         tabs.exit_reason = f"error: {exc!r}"
         raise
     finally:
+        # the port first, so that a newer just-doc can start on it at once (see restart), and the
+        # windows are let go, to connect to that one; the ssh forwards after
+        with tabs.changed:
+            tabs.stopping = True
+            tabs.changed.notify_all()
+        server.server_close()
         log(port, f"exit: {tabs.exit_reason or 'unknown reason'}, {len(tabs.docs)} tab(s) kept in {session_path(port).name}")
         tabs.forwards.reap(everything=True)
+
+
+def own_unit():
+    """The systemd unit (or the cgroup) this process runs in, for the log: who stops it with what."""
+    try:
+        return Path("/proc/self/cgroup").read_text().strip().rsplit("/", 1)[-1] or "?"
+    except OSError:
+        return "?"
+
+
+def window_comes(tabs, url, seconds=6):
+    """After raise_window: open a window when none connects within ``seconds``.
+
+    The window that was raised may be one that does not connect again (of a just-doc that
+    was stopped with q, or of another one); the window opened earlier connects within a few
+    seconds by itself.
+    """
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if tabs.windows:
+            return
+        time.sleep(0.2)
+    log(urllib.parse.urlsplit(url).port, f"the window that was raised did not connect in {seconds} s; opening one")
+    open_window(url)
 
 
 def _start(doc, port, window, live, session, exact, expect=False):
@@ -2542,9 +2829,10 @@ def _start(doc, port, window, live, session, exact, expect=False):
                 except Exception:  # noqa: BLE001
                     pass
                 continue
-            windows = hand_over(url, doc, live, terminal)
-            if windows is None:
+            got = hand_over(url, doc, live, terminal)
+            if got is None:
                 continue
+            windows = got["windows"]
             print(f"{doc.name}: new tab in the running just-doc, {url}")
             if window and not windows:
                 open_window(url)
@@ -2559,9 +2847,13 @@ def _start(doc, port, window, live, session, exact, expect=False):
         if (window and has_display()) or expect:
             # a command right after this one counts the window as open while it starts (or connects again)
             tabs.opening = time.monotonic() + 20
-        # a window of a just-doc that stopped stays open and connects again by itself (restored tabs)
-        if window and has_display() and not (session and raise_window()):
-            open_window(url)
+        # a window of a just-doc that stopped stays open and connects again by itself (restored
+        # tabs); it is raised, and a new one opened when it does not connect
+        if window and has_display():
+            if session and raise_window():
+                threading.Thread(target=window_comes, args=(tabs, url), daemon=True).start()
+            else:
+                open_window(url)
         return server, tabs, url
     if exact:
         log(first, "start failed: the port is in use")
@@ -3042,6 +3334,7 @@ def main():
     args = ap.parse_args()
     if args.guide:
         print(GUIDE, end="")
+        guide_read(mark=True)
         return
     if args.hc_terminal:
         if args.as_list:
@@ -3062,6 +3355,8 @@ def main():
     doc = args.pdf.resolve()
     if not doc.is_file():
         sys.exit(f"not found: {doc}")
+    if cannot_show(doc):
+        sys.exit(cannot_show(doc))
     if is_picture(doc):
         # a picture is always shown live
         if args.export:
@@ -3083,14 +3378,19 @@ def main():
             reply(doc, args.reply or [], args.done, args.name, args.port, args.live)
         elif args.wait:
             wait(doc, args.port, not args.no_window, args.json, args.timeout, args.live)
-        elif args.read and args.live:
-            read_live(doc, args.json)
         elif args.read:
-            read(doc, args.json)
+            error = window_error(doc, args.port, args.live)
+            if error:
+                print(not_shown(doc, error) + "\n", file=sys.stderr if args.json else sys.stdout)
+            read_live(doc, args.json) if args.live else read(doc, args.json)
         else:
             open_doc(doc, args.port, not args.no_window, args.live)
     except RuntimeError as exc:
         sys.exit(str(exc))
+    if args.wait or args.read:
+        note = guide_read()
+        if note:
+            print(note, file=sys.stderr if args.json else sys.stdout)
 
 
 if __name__ == "__main__":

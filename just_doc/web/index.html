@@ -333,7 +333,32 @@ const links = {};      // page number -> links of the page, positions in points 
 const wordCache = {};  // page number -> word list, for visual mode; dropped when the page is unloaded
 let zoomTimer = 0;
 
-const pdf = await pdfjsLib.getDocument(AT ? api('/api/before') + (DOC ? '&' : '?') + 'k=round&n=' + (AT + 1) : api('/doc')).promise;
+// tell just-doc whether the document shows: an error is printed by --wait and --read, so the
+// assistant knows that the author cannot see it (an earlier round, AT, is not the document itself)
+const loaded = async error => {
+  if (AT) return error;
+  try {
+    const r = await fetch(api('/api/load'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error }) });
+    return (await r.json()).error || error;
+  } catch { return error; }
+};
+let pdf;
+try {
+  pdf = await pdfjsLib.getDocument(AT ? api('/api/before') + (DOC ? '&' : '?') + 'k=round&n=' + (AT + 1) : api('/doc')).promise;
+} catch (err) {
+  // the server's own message (pandoc's, a file that is gone) says more than PDF.js
+  const why = await loaded(String(err?.message || err));
+  $('status').className = 'err';
+  $('status').textContent = 'not shown';
+  const note = document.createElement('div');
+  note.id = 'loaderror';
+  note.style.cssText = 'margin: 3em auto; max-width: 50em; color: #ff6b6b; font: 15px/1.5 system-ui, sans-serif; white-space: pre-wrap;';
+  note.textContent = 'This document cannot be shown:\n\n' + why;
+  pagesEl.appendChild(note);
+  // nothing more to do: the window loads the document again when its file changes
+  await new Promise(() => {});
+}
+loaded(null);
 const base = (await pdf.getPage(1)).getViewport({ scale: 1 });
 $('pcount').textContent = pdf.numPages;
 let info = {};

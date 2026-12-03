@@ -40,24 +40,40 @@ Chrome app window if one is installed, otherwise a tab in the default browser.
 
 One just-doc serves all open documents as tabs of one window. It runs in the
 background: the first `just-doc FILE` starts it as a process of its own (its own
-session, no terminal, and on Linux with systemd its own scope, `systemd-run --user
---scope`) and returns as soon as the document is open, like every later command,
+session, no terminal, and on Linux with systemd a user service of its own,
+`systemd-run --user`) and returns as soon as the document is open, like every later command,
 which hands its document over as a new tab. Closing the terminal of that command,
 or stopping the process group, service or scope it ran in, leaves just-doc
-running; so does a `SIGHUP`. `SIGTERM` and `q` `y` in the window stop it.
+running; so does a `SIGHUP`. `SIGTERM` and `q` `y` in the window stop it. It does
+not carry the marks of the hc terminal it came from (`HC_SCOPE`, `OSC7577_TOKEN`,
+`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`): hc ends every process with the `HC_SCOPE`
+of a terminal whose holder goes away, as that of an hc popup does when it closes.
+
+Only a PDF, a markdown file, an HTML file or a picture can be shown; for another
+file the command says so and ends with status 1. When the window cannot show a
+document (a broken PDF, a markdown file pandoc cannot convert, a picture that
+cannot be decoded, a live page whose file is gone), the tab shows the error, and
+it is printed by the command that opened it (which waits up to 3 s for the
+window when one is open; status 1), by `--read`, and by `--wait`, which then ends
+with status 1: the author cannot comment on what is not shown. The window loads
+the document again when its file changes.
 
 just-doc keeps the list of its tabs in `~/.cache/just-doc/session-<port>.json`
 (written again whenever a tab opens, closes or is selected). A just-doc that
 starts with none running opens these tabs again, so `just-doc` without a file
 brings back the documents of the last one, after `q` `y`, a crash or a restart,
-and `just-doc FILE` adds its document to them. A tab whose file is gone is left
+and `just-doc FILE` adds its document to them. A just-doc window that is still
+open (Hyprland) is raised and connects to it again; when no window connects within
+6 s, a new one opens. A tab whose file is gone is left
 out; a page of another machine (`--hc-machine`) is kept and reached again through
 ssh when it is shown. Closing every tab empties the list; with an empty list (or
 none), `just-doc` without a file starts nothing and ends with status 1.
 
 Each just-doc writes one line to `~/.cache/just-doc/server-<port>.log` when it
-starts (with the tabs it restored and the ones it left out, and why), when a
-command restarts it for an update, on an error in a request or a thread, on a
+starts (with the tabs it restored and the ones it left out, and why, and the
+systemd unit it runs in), when a command restarts it for an update (and how long
+the new one took to answer), when a window it raised did not connect and it
+opened one, on an error in a request or a thread, on a
 `SIGHUP`, and when it ends (`q y`, stopped for an update, `SIGTERM`, `SIGINT`, an
 error). A `start` line with no `exit` after it means it was killed with no chance
 to write (`SIGKILL`, a crash). The file keeps its last 200 lines.
@@ -74,6 +90,8 @@ already. The tabs go through `session-<port>.json`, so if the new just-doc does
 not start, `just-doc` without a file starts it with them. The window stays and loads itself again once nothing is being typed
 in it; fields filled in on a live page keep it on the old version until `F5`.
 The window of a just-doc older than this behaviour closes, and a new one opens.
+The old just-doc lets go of the port and of its windows at once when it is asked
+to stop, so an update takes well under a second.
 Commands started at the same moment take turns (a lock file in the cache
 folder), so they start, or update, one just-doc with one window between them.
 
@@ -339,6 +357,12 @@ you spoke last. A `Ctrl+Enter` pressed while nobody waits is kept for the next
 `--wait`. With `--timeout 100` the command gives up after 100 seconds with
 exit status 2, for an assistant whose shell limits the run time; it then runs
 the command again.
+
+`--wait` and `--read` print one line, "the guide changed since you read it; run
+just-doc --guide", when the instructions of `--guide` changed since the assistant
+last printed them, once per change. Which assistant it is comes from its hc
+terminal (`HC_TERMINAL_ID`; each assistant runs in a terminal of its own), else
+one for the machine; the hashes are kept in `~/.cache/just-doc/guide-read.json`.
 
 ```bash
 just-doc book.pdf --reply 2 "it converges only for a simple root" --from Ana
@@ -1049,8 +1073,11 @@ asks `work2` over ssh (`just-doc --hc-terminal t12 --print`), forwards a local
 port to the just-doc there (`ssh -N -L`, also through an open shared connection
 of the host), and shows the document as a tab named `work2: page.html`. The page,
 its relative files and its changes come through the forward; `/_lib/` comes
-from the just-doc here. The forward closes ten minutes after the tab was
-closed or the window was closed, and when just-doc stops. A PDF (also one
+from the just-doc here. Whether the page changed and whether a `--wait` there
+waits (its light) is asked every 2 s while the window is open, every 10 s while
+it is closed, and at once when it opens; a machine that does not answer is asked
+again after 30 s. The forward closes ten minutes after the tab was closed, and
+when just-doc stops. A PDF (also one
 made from markdown) of the other machine is shown in the viewer here, as a tab
 named `work2: deck.pdf`: the PDF, its comments, the export and Ctrl+Enter go
 to the just-doc there, so a `just-doc deck.pdf --wait` on `work2` gets the

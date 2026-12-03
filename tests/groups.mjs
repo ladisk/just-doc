@@ -222,6 +222,17 @@ try {
   check('and the light goes out when it ends', !!(await until(async () => (await rlight()) === '', 15000)), await rlight());
   await sleep(1500);
   await shot('groups-three.png');
+  // with no window the pages of the other machine are still asked (every 10 s): a --wait read here sees them
+  await cmd('Page.navigate', { url: 'about:blank' });
+  await until(async () => (await api()).windows === 0, 5000);
+  const rwait2 = spawn(jdbin, [r, '--live', '--wait', '--no-window', '--port', String(RP)], { env: env('t6'), stdio: 'ignore' });
+  procs.push(rwait2);
+  const rtab = async () => (await api()).tabs.find(t => t.name?.includes('r.html'));
+  check('with no window open, a --wait on the other machine still shows here within 15 s',
+    !!(await until(async () => (await rtab())?.waiting === true, 15000)), JSON.stringify(await rtab()));
+  rwait2.kill();
+  await sleep(500);
+  await cmd('Page.navigate', { url: base + '/' });
 
   // 10. a restart keeps the groups
   const before = JSON.stringify((await groups()).map(g => [g.id, g.label, g.count]));

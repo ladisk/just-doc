@@ -3,6 +3,9 @@
 `smoke.mjs` drives the viewer in headless Chromium (DevTools protocol, no npm
 packages). It makes a comment with a mouse drag, hands over with Ctrl+Enter
 (`--wait`), adds an agent reply, answers it, and checks `n` / `p`, replying and editing a reply with `a`, and `x`.
+It also checks that a file type just-doc cannot show is refused, and that a PDF
+the window cannot load gives status 1 with the error for the command,
+`--read` and `--wait`, shows it in the tab, and goes away when the file is fixed.
 
 Needs Node 22 or newer, `uv`, `pandoc` and Chromium or Chrome. It uses a temp
 folder, its own cache, port 8961 and debugging port 9361 (`SMOKE_PORT`,
@@ -29,7 +32,9 @@ folder to save screenshots). `<jd-scene>`: an STL and a STEP part (`tests/data/`
 `a` over the model saves a comment with the part and the point, the marker is drawn, a
 click on it selects the comment, `--read` prints the point, and a point out of sight is
 brought into view only then. A PDF of the "other machine" is shown here, its
-comments are saved there and Ctrl+Enter ends its `--wait`.
+comments are saved there and Ctrl+Enter ends its `--wait`. A picture that cannot be
+decoded and a live page whose file is gone give their error in the tab, to the
+command and to `--wait` (status 1); the error goes when the file is back.
 For `--hc-machine` it starts a second just-doc on port 8963 as the "other
 machine" and reaches it through `tests/fake-ssh.py` (named in a config file in
 the temp folder), which runs commands and forwards ports on this machine.
@@ -51,8 +56,9 @@ left alone. It uses ports 8964 to 8966 and debugging port 9364
 
 `race.mjs` starts three just-doc commands at the same moment, with no just-doc
 running and against one of another version, and checks that there is one
-just-doc, one window (a fake browser on the PATH) and every document. It uses
-ports 8967 and 8977 (`RACE_PORT`, and that plus 10).
+just-doc, one window (a fake browser on the PATH) and every document. With
+restored tabs, a fake `hyprctl` "raises" a window that never connects: one is
+opened after 6 s. It uses ports 8967, 8977 and 8987 (`RACE_PORT`, plus 10, plus 20).
 
     node tests/race.mjs      # exit code 1 if a check fails
 
@@ -71,7 +77,8 @@ stay in the group and wrap, `Alt+Down` / `Alt+Up` change the group while a live
 page or a PDF viewer has the focus, a click on a chip too; `--hc-terminal` and
 a new document show their group; the last tab closed drops the group; two equal
 labels get the terminal id; a group of another machine (through
-`tests/fake-ssh.py`) is `work2: thesis`; an update keeps the groups. Ports 8981
+`tests/fake-ssh.py`) is `work2: thesis`, a `--wait` there lights its tab here,
+also with no window open; an update keeps the groups. Ports 8981
 and 8982, debugging port 9381 (`GROUPS_PORT`, `GROUPS_CDP_PORT`); `SHOTS` is a
 folder for screenshots.
 
@@ -80,10 +87,12 @@ folder for screenshots.
 `life.mjs` checks how just-doc starts, stays and comes back: a command with no
 just-doc running returns at once and leaves one in a session of its own; killing
 the process group of a `--wait` that started it, or a `SIGHUP`, leaves it
-running; `SIGTERM` ends it; its tabs are kept in `session-<port>.json`, and
+running, and it does not carry the hc marks of the terminal (`HC_SCOPE`,
+`OSC7577_TOKEN`); `SIGTERM` ends it; its tabs are kept in `session-<port>.json`, and
 `just-doc` without a file starts it again with them (a page whose file is gone
 left out), also after `q y`, but not after every tab was closed; an update keeps
-the tabs; `server-<port>.log` has the start, restart, restore and exit lines and
-keeps its last 200. Ports 8984 to 8986 (`LIFE_PORT`).
+the tabs and takes under 3 s; `server-<port>.log` has the start, restart, restore and exit lines and
+keeps its last 200; `--read` says once when the guide changed since the terminal
+ran `--guide`. Ports 8984 to 8987 (`LIFE_PORT`).
 
     node tests/life.mjs      # exit code 1 if a check fails

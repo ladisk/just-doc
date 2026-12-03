@@ -1,6 +1,6 @@
 // Test of live pages (--live), /_lib/ and --hc-terminal in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, existsSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, existsSync, copyFileSync, unlinkSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -1032,6 +1032,32 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
   h = hcm('t12', 'fake');
   check('--hc-machine shows a picture of the other machine', h.status === 0, h.stderr || h.stdout);
   check('the remote picture comes through the forward', !!(await until(() => ev(`const i = d.getElementById('image'); return i?.complete && i.naturalWidth === 120 && i.naturalHeight === 80`), 20000)));
+
+  // 12. what the window cannot show is not a silent success
+  const brk = join(site, 'broken.png');
+  writeFileSync(brk, 'no picture in here');
+  let bad = spawnSync(venv, [brk, '--no-window', '--port', String(SP)], { env: env('t13'), encoding: 'utf8', timeout: 60000 });
+  check('a picture that cannot be decoded: the command says so, status 1',
+    bad.status === 1 && /window cannot show broken\.png: the picture cannot be decoded/.test(bad.stderr), `${bad.status} ${bad.stdout} ${bad.stderr}`);
+  check('its tab shows the error', /cannot be shown/.test(await ev(`return d.getElementById('jd-error')?.textContent`) || ''),
+    await ev(`return d.body?.innerText`));
+  const gone = join(site, 'gone.html');
+  writeFileSync(gone, '<!doctype html><title>gone</title><p>soon gone');
+  bad = spawnSync(venv, [gone, '--live', '--no-window', '--port', String(SP)], { env: env('t13'), encoding: 'utf8', timeout: 60000 });
+  check('a live page opens', bad.status === 0, bad.stderr);
+  unlinkSync(gone);
+  const goneTab = async () => (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'gone.html');
+  check('a live page whose file is gone: its tab notes the error', !!(await until(async () => /not there/.test((await goneTab())?.load || ''), 15000)),
+    JSON.stringify(await goneTab()));
+  check('and shows it', /cannot be shown/.test(await ev(`return d.body?.innerText`) || ''), await ev(`return d.body?.innerText`));
+  bad = spawnSync(venv, [gone, '--live', '--read', '--port', String(SP)], { env: env('t13'), encoding: 'utf8', timeout: 60000 });
+  check('--read of it fails clearly (the file is gone)', bad.status === 1 && /not found/.test(bad.stderr), bad.stderr);
+  writeFileSync(gone, '<!doctype html><title>gone</title><p>back again');
+  check('the file back: the page is shown again, the error gone', !!(await until(async () => (await goneTab())?.load === '', 15000)), JSON.stringify(await goneTab()));
+  writeFileSync(brk, 'still no picture');
+  bad = spawnSync(venv, [brk, '--wait', '--timeout', '20', '--no-window', '--port', String(SP)], { env: env('t13'), encoding: 'utf8', timeout: 60000 });
+  check('--wait on a picture that cannot be decoded ends with the error, status 1',
+    bad.status === 1 && /window cannot show broken\.png/.test(bad.stderr), `${bad.status} ${bad.stdout} ${bad.stderr}`);
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {

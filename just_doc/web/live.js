@@ -88,8 +88,36 @@ const LIVE = (() => {
     let base = keyed(el);
     if (base === doc.body || base === doc.documentElement) base = null;
     const src = el.closest('[data-src]')?.getAttribute('data-src') || null;
-    return { id: base?.id || null, src, path: base ? path(el, base) : null,
-             selector: 'body > ' + path(el, doc.body), tag: el.localName, quote, prefix, suffix };
+    const an = { id: base?.id || null, src, path: base ? path(el, base) : null,
+                 selector: 'body > ' + path(el, doc.body), tag: el.localName, quote, prefix, suffix };
+    // a picture: its own src, and those of the pictures around it then (see placed)
+    const k = imgKey(el);
+    if (k) { an.img = k; an.imgs = [...new Set([...(base || doc.body).querySelectorAll('img')].map(imgKey).filter(Boolean))].slice(0, 50); }
+    return an;
+  }
+
+  // a picture is known by its src; a data: URI by its length and a sample of its characters
+  function imgKey(el) {
+    const s = el?.localName === 'img' ? el.getAttribute('src') || '' : '';
+    if (!s.startsWith('data:')) return s.slice(0, 300);
+    let h = 2166136261;
+    for (let i = 0, step = Math.ceil(s.length / 2048); i < s.length; i += step) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return `data:${s.length}:${(h >>> 0).toString(36)}`;
+  }
+
+  // The element of a comment on an element, an area or a pin, under base (null: the whole page): its
+  // picture by the src, else the element at its path, unless another one stands there now: another tag,
+  // a picture that was there already when the comment was made (one with a new src is the same one
+  // drawn again), or text without the words of the quote.
+  function placed(doc, base, an) {
+    let el = null;
+    try { el = base ? (an.path ? base.querySelector(':scope > ' + an.path) : base) : doc.querySelector(an.selector); } catch {}
+    if (an.img) {
+      const same = [...(base || doc).querySelectorAll('img')].filter(e => imgKey(e) === an.img);
+      if (same.length) return same.includes(el) ? el : same[0];
+    }
+    if (!el || (an.tag && el.localName !== an.tag) || (an.img && an.imgs?.includes(imgKey(el)))) return null;
+    return !an.quote || alike(el, an.quote) ? el : null;
   }
 
   // where a comment is now: a text range or an element, or null when it cannot be placed
@@ -114,17 +142,23 @@ const LIVE = (() => {
         }
         return { el: base };
       }
-      let el = base;
-      if (an.path) try { el = base.querySelector(':scope > ' + an.path) || base; } catch {}
-      return { el };
+      const el = placed(doc, base, an);
+      return el ? { el } : null;
     }
     // an element with an id (or data-src) that is gone was removed: its text elsewhere is another element
     if (a.kind !== 'text' && (an.id || an.src)) return null;
+    if (a.kind !== 'text') {
+      // by the selector, else the element of that tag around its text
+      const h = an.quote && findText(doc.body, an.quote)[0];
+      let el = placed(doc, null, an);
+      try { el ||= h ? elementOf(h.map[h.at][0]).closest(an.tag ? CSS.escape(an.tag) : '*') : null; } catch {}
+      return el ? { el } : null;
+    }
     const h = findText(doc.body, an.quote ?? a.text, an.prefix, an.suffix)[0];
-    if (h) return a.kind === 'text' ? { range: toRange(doc, h) } : { el: elementOf(h.map[h.at][0]) };
+    if (h) return { range: toRange(doc, h) };
     if (an.selector) try {
       const el = doc.querySelector(an.selector);
-      if (el && (a.kind !== 'text' || alike(el, an.quote ?? a.text))) return { el };
+      if (el && alike(el, an.quote ?? a.text)) return { el };
     } catch {}
     return null;
   }
@@ -188,9 +222,107 @@ const LIVE = (() => {
 
   // go: scroll to node, on its slide first when it is hidden; the slide is shown a moment later
   const goTo = (st, node, then) => {
-    const go = () => { elementOf(node).scrollIntoView({ block: 'center', behavior: 'instant' }); then?.(); draw(); };
+    const go = () => { const e = elementOf(node); e.scrollIntoView({ block: 'center', behavior: 'instant' }); zoomTo(st, e.getBoundingClientRect()); then?.(); draw(); };
     if (reveal(st, node)) setTimeout(go, 60); else go();
   };
+
+  // ---- zoom (Ctrl+wheel, Ctrl +/-/0): a live page is magnified from outside ----
+
+  // The frame keeps its size, so the page lays out as before (a deck fits its slide to the same
+  // window), and is drawn z times larger: scale(z), moved by the pan (x, y: screen pixels from the
+  // corner of the frame's box) and clipped to that box. st.zoom is null at z = 1. A picture zooms
+  // itself (PICTURE_JS in __init__.py) and is left out.
+  const picture = t => /\.(png|jpe?g|webp|gif|svg)$/i.test(t?.name || '');
+  const zoomOf = st => st?.zoom?.z || 1;
+  const ZSTEP = 1.15;
+
+  function applyZoom(st) {
+    const zm = st.zoom, W = st.f.offsetWidth, H = st.f.offsetHeight;
+    if (zm) {
+      zm.x = Math.max(0, Math.min(zm.x, W * (zm.z - 1)));
+      zm.y = Math.max(0, Math.min(zm.y, H * (zm.z - 1)));
+    }
+    for (const f of [st.f, st.old]) {
+      if (!f) continue;
+      if (!zm) { f.style.transform = f.style.transformOrigin = f.style.clipPath = ''; continue; }
+      const { z, x, y } = zm;
+      f.style.transformOrigin = '0 0';
+      f.style.transform = `translate(${-x}px, ${-y}px) scale(${z})`;
+      f.style.clipPath = `inset(${y / z}px ${W - (x + W) / z}px ${H - (y + H) / z}px ${x / z}px)`;
+    }
+  }
+
+  // the part of the frame's window that is seen, in its own coordinates (its viewport)
+  function seen(st) {
+    const z = zoomOf(st), x = (st.zoom?.x || 0) / z, y = (st.zoom?.y || 0) / z;
+    return { x, y, w: st.f.offsetWidth / z, h: st.f.offsetHeight / z };
+  }
+
+  // zoom to z around the point (lx, ly) of the frame's window, which stays where it is on the screen;
+  // without a point around the middle of what is seen
+  function setZoom(st, z, lx, ly) {
+    const was = zoomOf(st), v = seen(st), x0 = st.zoom?.x || 0, y0 = st.zoom?.y || 0;
+    lx ??= v.x + v.w / 2;
+    ly ??= v.y + v.h / 2;
+    z = Math.min(8, Math.max(1, z));
+    st.zoom = z < 1.001 ? null : { z, x: lx * z - (lx * was - x0), y: ly * z - (ly * was - y0) };
+    marks(st);
+    toast(Math.round(zoomOf(st) * 100) + ' %');
+  }
+
+  function pan(st, dx, dy) {
+    if (!st.zoom) return;
+    st.zoom.x += dx;
+    st.zoom.y += dy;
+    applyZoom(st);
+    placeCard(st);
+  }
+
+  // zoomed: the box r (the frame's window) is brought into what is seen, when it is not
+  function zoomTo(st, r) {
+    const zm = st.zoom;
+    if (!zm) return;
+    const W = st.f.offsetWidth, H = st.f.offsetHeight, l = r.left * zm.z - zm.x, t = r.top * zm.z - zm.y;
+    const rr = r.right * zm.z - zm.x, b = r.bottom * zm.z - zm.y;
+    if (l < 0 || rr > W) zm.x += (l + rr - W) / 2;
+    if (t < 0 || b > H) zm.y += (t + b - H) / 2;
+    applyZoom(st);
+  }
+
+  // whether the wheel scrolls the page itself, or a box in it, in its direction
+  function scrolls(el, dx, dy) {
+    const doc = el?.ownerDocument, w = doc?.defaultView;
+    if (!w) return false;
+    const hs = w.getComputedStyle(doc.documentElement), bs = doc.body ? w.getComputedStyle(doc.body) : hs;
+    const can = (d, pos, size, view, ov) => d && /auto|scroll|root/.test(ov) && (d > 0 ? pos + view < size - 1 : pos > 0);
+    for (let e = el.nodeType === 1 ? el : el.parentElement; e; e = e.parentElement) {
+      const s = w.getComputedStyle(e), root = e === doc.scrollingElement;
+      // the window scrolls unless the page hides its overflow
+      const ov = a => root ? (/hidden|clip/.test(hs[a]) || (hs[a] === 'visible' && /hidden|clip/.test(bs[a])) ? 'hidden' : 'root') : s[a];
+      if (can(dy, e.scrollTop, e.scrollHeight, e.clientHeight, ov('overflowY'))
+          || can(dx, e.scrollLeft, e.scrollWidth, e.clientWidth, ov('overflowX'))) return true;
+    }
+    return false;
+  }
+
+  // the wheel in the frame w: with Ctrl it zooms around the pointer (and never the browser), unless the
+  // page took it (a 3D view zooms itself on a pinch); zoomed, a wheel that the page does not use
+  // (nothing in it scrolls that way) moves the view
+  function zoomWheel(st, w) {
+    if (picture(st.t)) return;
+    w.addEventListener('wheel', e => {
+      if (e.defaultPrevented) return;
+      if (e.ctrlKey) {
+        e.preventDefault();
+        setZoom(st, zoomOf(st) * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
+        return;
+      }
+      if (!st.zoom || scrolls(e.target, e.deltaX, e.deltaY)) return;
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? st.f.offsetHeight : 1;
+      pan(st, e.deltaX * k, e.deltaY * k);
+    }, { passive: false });
+  }
 
   // ---- storage ----
 
@@ -308,13 +440,25 @@ const LIVE = (() => {
     return !!spoke && !(a.seen || []).some(s => s >= spoke);
   }
 
-  // the list is in page order, always: where a comment stands its mark on the row says
+  // where a comment is, for the order of the list: its node, the offset in a text, and on an element
+  // the top-left corner of its area or its point (fractions of the box, as [y, x])
+  function spot(st, a) {
+    const l = st.where?.[a.id], r = a.anchor?.rect, at = a.anchor?.at;
+    if (!l) return null;
+    const p = r ? [r[1], r[0]] : at ? [at[1], at[0]] : [0, 0];
+    return l.range ? { n: l.range.startContainer, o: l.range.startOffset, p } : { n: l.el, o: 0, p };
+  }
+
+  // The list is in the order of the page, as a reader goes through it: by the place in the HTML (in a
+  // deck the slides in their order, shown or not), on one element top to bottom, then left to right;
+  // the comments not found on the page at the end. Where a comment stands its mark on the row says.
   function listOrder(st) {
-    const at = a => { const l = st.where?.[a.id]; return l ? (l.range?.startContainer || l.el) : null; };
+    const at = new Map(st.annots.map(a => [a.id, spot(st, a)]));
     return st.annots.filter(a => listed(st, a)).sort((a, b) => {
-      const x = at(a), y = at(b);
-      if (x && y && x !== y) { const c = x.compareDocumentPosition(y); if (c & 4) return -1; if (c & 2) return 1; }
+      const x = at.get(a.id), y = at.get(b.id);
       if (!x !== !y) return x ? -1 : 1;
+      if (x && x.n !== y.n) { const c = x.n.compareDocumentPosition(y.n); if (c & 4) return -1; if (c & 2) return 1; }
+      if (x) { const d = x.o - y.o || x.p[0] - y.p[0] || x.p[1] - y.p[1]; if (d) return d; }
       return (a.n ?? 1e9) - (b.n ?? 1e9);
     });
   }
@@ -531,8 +675,8 @@ const LIVE = (() => {
   async function commitWords(st) {
     const url = folder(st) + '.jd-commit.html', r = await fetch(url);
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'the version of the last commit is not known');
-    const f = document.createElement('iframe'), live = st.f.getBoundingClientRect();
-    f.style.cssText = `position:absolute;left:-20000px;top:0;border:0;width:${live.width}px;height:${live.height}px`;
+    const f = document.createElement('iframe');
+    f.style.cssText = `position:absolute;left:-20000px;top:0;border:0;width:${st.f.offsetWidth}px;height:${st.f.offsetHeight}px`;
     try {
       await new Promise(res => { f.onload = res; f.src = url; document.body.appendChild(f); });
       await settled(f.contentDocument);
@@ -809,6 +953,7 @@ const LIVE = (() => {
   function marks(st) {
     const doc = st.f.contentDocument;
     if (!doc?.documentElement) return;
+    applyZoom(st);
     // the selected comment was left for another slide of a deck: it is no longer selected
     const sa = st.annots.find(a => a.id === st.sel);
     if (sa && !st.editing) {
@@ -974,12 +1119,17 @@ const LIVE = (() => {
     if (!c) return;
     const sub = subject(st), a = sub?.a;
     const rects = !sub ? [] : a ? rectsOf(st, a) : sub.marks.flatMap(m => changeRects(st, m));
-    const vw = doc.documentElement.clientWidth, vh = w.innerHeight, gap = 10, cw = c.offsetWidth, ch = c.offsetHeight;
-    c.style.maxWidth = Math.min(460, vw - 16) + 'px';
+    // zoomed, only a part of the window is seen: the card stays in it, at its usual size on the screen
+    const z = zoomOf(st), v = seen(st), sx = w.scrollX + v.x, sy = w.scrollY + v.y;
+    const vw = Math.min(doc.documentElement.clientWidth - v.x, v.w), vh = Math.min(w.innerHeight - v.y, v.h), gap = 10;
+    c.style.transform = z === 1 ? '' : `scale(${1 / z})`;
+    c.style.transformOrigin = '0 0';
+    c.style.maxWidth = Math.min(460, (vw - 16) * z) + 'px';
+    const cw = c.offsetWidth / z, ch = c.offsetHeight / z;
     if (!rects.length) {
       // a comment that is not on the page: the card stands in the corner
-      c.style.left = w.scrollX + Math.max(8, vw - cw - 16) + 'px';
-      c.style.top = w.scrollY + 10 + 'px';
+      c.style.left = sx + Math.max(8, vw - cw - 16) + 'px';
+      c.style.top = sy + 10 + 'px';
       return;
     }
     // beside the text it belongs to, not beside the words: the card would cover the rest of the line
@@ -989,20 +1139,20 @@ const LIVE = (() => {
     const left = Math.min(...rects.map(r => r.l)), right = Math.max(...rects.map(r => r.l + r.w), block ? block.getBoundingClientRect().right + w.scrollX : 0);
     const top = Math.min(...rects.map(r => r.t)), low = Math.max(...rects.map(r => r.t + r.h));
     let x, y;
-    if (right + gap + cw <= w.scrollX + vw - 4) {
+    if (right + gap + cw <= sx + vw - 4) {
       x = right + gap;
       y = top - 12;
       const link = css => { const d = el(doc, 'div', '', 'link'); d.style.cssText = css; box.append(d); };
       link(`left:${right + 3}px;top:${top - 3}px;width:3px;height:${low - top + 6}px`);
       link(`left:${right + 3}px;top:${top - 3}px;width:${gap}px;height:2px`);
     } else {
-      x = Math.max(w.scrollX + 4, Math.min(left, w.scrollX + vw - cw - 4));
+      x = Math.max(sx + 4, Math.min(left, sx + vw - cw - 4));
       y = low + 6;
     }
     // a mark that is partly in view keeps its card in view; across, the card always stays in the window
     // (a page wider than the window, a zoomed picture), and loses its link line when it had to move
-    if (low > w.scrollY && top < w.scrollY + vh) y = Math.max(w.scrollY + 8, Math.min(y, w.scrollY + vh - ch - 8));
-    const inX = Math.max(w.scrollX + 4, Math.min(x, w.scrollX + vw - cw - 4));
+    if (low > sy && top < sy + vh) y = Math.max(sy + 8, Math.min(y, sy + vh - ch - 8));
+    const inX = Math.max(sx + 4, Math.min(x, sx + vw - cw - 4));
     if (inX !== x) for (const l of box.querySelectorAll('.link')) l.remove();
     x = inX;
     c.style.left = x + 'px';
@@ -1140,6 +1290,8 @@ const LIVE = (() => {
       w.scrollTo(live.scrollX, live.scrollY);
       w.addEventListener('submit', e => e.preventDefault(), true);
       w.addEventListener('keydown', e => { if (key(e, st.t.id)) { e.preventDefault(); e.stopPropagation(); } }, true);
+      zoomWheel(st, w);
+      applyZoom(st);
       w.focus();
     };
     f.src = spec.url;
@@ -1401,15 +1553,31 @@ const LIVE = (() => {
     newComment(st, 'pin', anchor.quote, anchor);
   }
 
-  // an area: the deepest element whose box holds the whole rectangle (r: x0, y0, x1, y1 in the window)
+  // An area (r: x0, y0, x1, y1 in the window) is on the element it covers most: of the deepest element
+  // whose box holds the whole rectangle and the elements in it, the one whose box and the rectangle
+  // overlap the most, for both of them (a picture, a plot, a table). Its rect is in fractions of that
+  // element's box, a little below 0 or above 1 where the area goes past it. So the area stays on a
+  // picture when the text around it, and with it the box that holds both, changes.
   function addArea(st, r) {
     const doc = st.f.contentDocument, holds = b => b.left <= r[0] + 1 && b.top <= r[1] + 1 && b.right >= r[2] - 1 && b.bottom >= r[3] - 1;
     let e = pageAt(doc, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
     while (e && e !== doc.body && e !== doc.documentElement && !holds(e.getBoundingClientRect())) e = e.parentElement;
+    const area = Math.max(1, (r[2] - r[0]) * (r[3] - r[1])), fit = x => {
+      const b = x.getBoundingClientRect(), w = Math.min(b.right, r[2]) - Math.max(b.left, r[0]), h = Math.min(b.bottom, r[3]) - Math.max(b.top, r[1]);
+      return w > 0 && h > 0 ? (w * h) ** 2 / (area * b.width * b.height) : 0;
+    };
+    if (e && e !== doc.body && e !== doc.documentElement) {
+      let best = fit(e);
+      for (const x of e.querySelectorAll('*')) {
+        if (x.parentElement.closest('svg') || x.closest('#__jd_marks')) continue;
+        const v = fit(x);
+        if (v > best) { best = v; e = x; }
+      }
+    }
     e = anchorElement(doc, e) || doc.body;
-    const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect();
-    anchor.rect = [frac((r[0] - b.left) / (b.width || 1)), frac((r[1] - b.top) / (b.height || 1)),
-                   frac((r[2] - b.left) / (b.width || 1)), frac((r[3] - b.top) / (b.height || 1))];
+    const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect(), f = v => Math.round(v * 1000) / 1000;
+    anchor.rect = [f((r[0] - b.left) / (b.width || 1)), f((r[1] - b.top) / (b.height || 1)),
+                   f((r[2] - b.left) / (b.width || 1)), f((r[3] - b.top) / (b.height || 1))];
     newComment(st, 'area', anchor.quote, anchor);
   }
 
@@ -1561,6 +1729,11 @@ const LIVE = (() => {
       return !e.ctrlKey && !e.altKey;
     }
     if (e.ctrlKey && !e.altKey && e.key === 'Enter') { handOver(st); return true; }
+    // Ctrl + / - / 0: zoom around the middle, or back to 100 %; never the browser's own zoom
+    if (e.ctrlKey && !e.altKey && ['+', '=', '-', '0'].includes(e.key) && !picture(st.t)) {
+      setZoom(st, e.key === '0' ? 1 : zoomOf(st) * (e.key === '-' ? 1 / ZSTEP : ZSTEP));
+      return true;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
     if (typing || e.key === 'Shift') return false;
@@ -1637,6 +1810,8 @@ const LIVE = (() => {
         return true;
       // r: draw an area to comment on, or click for a pin
       case 'r': drawMode(st, !st.drawing); return true;
+      // zoomed: Space held with a drag pans
+      case ' ': if (!st.zoom) return false; st.space = true; return true;
       case 'Escape':
         if (st.drawing) { drawMode(st, false); return true; }
         if (st.oldShown) { showOld(st, null); return true; }
@@ -1658,6 +1833,25 @@ const LIVE = (() => {
     st.old?.remove();
     Object.assign(st, { old: null, oldShown: null, changes: null, item: null, texts: {}, comparing: false });
     const w = f.contentWindow;
+    // zoomed: a drag with the middle button, or with Space held, pans; nothing of it reaches the page
+    let held = null;
+    zoomWheel(st, w);
+    w.addEventListener('mousedown', e => {
+      if (!st.zoom || st.drawing || !(e.button === 1 || (e.button === 0 && st.space))) return;
+      held = [e.screenX, e.screenY];
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+    for (const t of ['mousemove', 'mouseup', 'click', 'auxclick'])
+      w.addEventListener(t, e => {
+        if (!held) return;
+        if (t === 'mousemove') { pan(st, held[0] - e.screenX, held[1] - e.screenY); held = [e.screenX, e.screenY]; }
+        if (t === 'mouseup') setTimeout(() => held = null);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+    w.addEventListener('keyup', e => { if (e.key === ' ') st.space = false; }, true);
+    w.addEventListener('blur', () => st.space = false);
     // r: while drawing, the mouse is just-doc's
     for (const t of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointerdown', 'pointermove', 'pointerup', 'touchstart', 'touchend'])
       w.addEventListener(t, e => {

@@ -31,7 +31,13 @@ text, `m` with its marks, cards and list rows, `a` on a change and on removed te
 folder to save screenshots). `<jd-scene>`: an STL and a STEP part (`tests/data/`) load,
 `a` over the model saves a comment with the part and the point, the marker is drawn, a
 click on it selects the comment, `--read` prints the point, and a point out of sight is
-brought into view only then. A PDF of the "other machine" is shown here, its
+brought into view only then. Zoom of a live page (real Ctrl+wheel and keys): a deck's slide
+grows around the pointer, `r` and `a` hit where the mouse is, the middle button and the wheel pan,
+the card stays in what is seen, the zoom stays on a reload, `Ctrl+0` gives back the exact layout. The place of a comment: comments
+made out of order are listed, and gone through with `n`, in the order of the page, on a page and
+in a deck; an area drawn on a picture is anchored to the picture and stays on it when text is put
+above it in its box; comments on a picture stay on it when a picture is put before it or it is
+drawn again, and are detached when an older picture takes its place. A PDF of the "other machine" is shown here, its
 comments are saved there and Ctrl+Enter ends its `--wait`. A picture that cannot be
 decoded and a live page whose file is gone give their error in the tab, to the
 command and to `--wait` (status 1); the error goes when the file is back.

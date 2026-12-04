@@ -472,7 +472,7 @@ open comments, then the answers:
 element the author drew a frame round (key r), "pin:" a point the author
 clicked in it: "from (10%, 20%) to (60%, 80%) of its box" or "at (30%, 50%)"
 are fractions of the width and height of the element's box, from its top-left
-corner (--json: anchor.rect = [x0, y0, x1, y1] and anchor.at = [x, y]). Look at
+corner, a little below 0% or above 100% where an area goes past it (--json: anchor.rect = [x0, y0, x1, y1] and anchor.at = [x, y]). Look at
 what the page shows there: the part of a figure, a plot or a slide. A line with "part: ... at (x, y, z)"
 is a point on the surface of the model in the <jd-scene> with that id: the part
 by its name in the list and the point in the units of the model files (the

@@ -468,7 +468,10 @@ The copies are kept in the cache folder (`~/.cache/just-doc`).
 ### Rounds and history
 
 Every `Ctrl+Enter` starts a round, and just-doc keeps a copy of the document
-as it was then. The comment list is always in page order, top to bottom;
+as it was then. The comment list is always in page order, as a reader goes
+through it: by the place in the HTML (in a deck slide by slide, shown or not),
+on one element top to bottom, then left to right, and the comments not found
+on the page at the end;
 the mark on each row says whether it is new, answered or still open, and
 the comments done before the last `Ctrl+Enter` are greyed. The changes that
 no comment asked for come after the comments.
@@ -854,6 +857,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 | `a` | comment on the selected text, or on the element under the mouse (over a 3D model: on the surface point under the mouse); on the selected comment: edit what you wrote last while the assistant has not seen it, after that reply; on the card of a change: comment on the change |
 | `r` | draw an area on the page and comment on it (a dashed frame); a click with no drag puts a pin at that point instead; `Esc` cancels |
 | `+` / `-` (or `=`), `0`; `Ctrl` + wheel, `Ctrl` `+` / `-` / `0` | a picture: zoom in, zoom out, fit to the window again; a key zooms around the middle of the window, the wheel around the pointer |
+| `Ctrl` + wheel, `Ctrl` `+` (or `=`) / `-` / `0` | a page: zoom in or out (the wheel around the pointer, a key around the middle), back to 100 %; the page keeps its layout and is drawn larger, so the slide of a deck grows too. Zoomed, the wheel scrolls the page and moves the view where the page does not scroll; a drag with the middle button or with `Space` held pans. The zoom of the tab stays when the page is loaded again |
 | `Enter` / `Shift` `Enter` / `Esc` | in the comment field: save / new line / cancel |
 | `x` | mark the selected comment done; again opens it |
 | `za` / `zR` / `zM` | open or close the row of the selected comment in the list / open all rows / close all rows |
@@ -893,10 +897,17 @@ fields of the PDF comments where they apply (`n`, `text` for the quote,
 
 `kind` is `text` (selected text), `element` (the element under the mouse;
 `at` is where the mouse was, as fractions of its width and height), `area`
-(drawn with `r`: the anchor is the smallest element whose box holds the whole
-area, and `rect` is `[x0, y0, x1, y1]`, the area as fractions of that box) or
-`pin` (a click with `r`: the element under the point, and `at` the point as
-fractions of its box). `text` holds the text of the element for `element`,
+(drawn with `r`: the anchor is the element the area covers most, such as the
+picture, plot or table it is drawn on, and not the box around it, so it stays
+there when the text next to it changes; `rect` is `[x0, y0, x1, y1]`, the area
+as fractions of that element's box, a little below 0 or above 1 where the area
+goes past it) or `pin` (a click with `r`: the element under the point, and `at`
+the point as fractions of its box). On a picture (`<img>`) the anchor also has
+`img`, its `src` (a `data:` URI as its length and a short hash), and `imgs`,
+those of the pictures around it then: the comment stays on its picture when
+another one is put before it, and on a picture drawn again at its place (a new
+`src`), but is detached when a picture that was there before now stands at its
+place. `text` holds the text of the element for `element`,
 `area` and `pin`, empty in a plot or a drawing. The HTML
 file is never written to: the anchor finds the place again when the page is
 loaded. A comment is placed by `id` (the id, or the `data-src`, of the element
@@ -905,7 +916,8 @@ it), then by the quote with the text before and after it, then by the CSS
 `selector` (for an element only: text whose quote is gone is not put on
 another element). A comment on an element is put on the element under the
 mouse, found again by the nearest element with an id or `data-src` around it
-and the `path` from there; in a plot or a drawing (`svg`, `canvas`) it is put on
+and the `path` from there, if the element there now has the same tag and some
+of the words of `text` (else it is detached); in a plot or a drawing (`svg`, `canvas`) it is put on
 that element with an id itself. A comment that cannot be placed stays in the
 list, marked `detached`, and is never dropped. So give sections, figures and
 plots an `id`, and where it helps `data-src="plots.py:120"` for the code that

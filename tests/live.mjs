@@ -862,7 +862,7 @@ ${hook}
   await typeReal('this corner');
   const ar = await until(() => stored(fileR).find(x => x.comment === 'this corner'), 5000);
   // the inner div has no id: the anchor is #fig with the path to it; the area is in fractions of the inner div
-  check('r and a drag make an area comment on the smallest element that holds it', ar?.kind === 'area' && ar.anchor?.id === 'fig' && ar.anchor.tag === 'div'
+  check('r and a drag make an area comment on the element it covers most', ar?.kind === 'area' && ar.anchor?.id === 'fig' && ar.anchor.tag === 'div'
     && !!ar.anchor.path && near2(ar.anchor.rect, [0.2, 0.3, 0.7, 0.8]), JSON.stringify(ar));
   // where the mark of an area should be, in the page, against where it is
   const areaAt = (id, q, rect) => ev(`const m = d.querySelector('#__jd_hl [data-id="${id}"]'), e = d.querySelector(${JSON.stringify(q)}); if (!m || !e) return null;
@@ -926,6 +926,116 @@ ${hook}
   await clickAt(await rowAt(sa?.id));
   check('deck: a click on its row shows its slide and the area', !!(await until(async () => (await active()) === 1 && await areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
   await shot('11-deck-area.png');
+
+  // 10b. zoom of a live page from outside: Ctrl+wheel, Ctrl +/-/0, pans; a deck's slide grows with it
+  // the zoom of the shown frame and the place of its box on the screen; boxZ: an element of the page on the screen
+  const zoomNow = () => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect();
+    return { z: F.width / f.offsetWidth, l: F.left, t: F.top, ox: f.offsetLeft, oy: f.offsetTop, W: f.offsetWidth, H: f.offsetHeight,
+             tf: f.style.transform, clip: f.style.clipPath }`);
+  const boxZ = q => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), z = F.width / f.offsetWidth,
+    e = f.contentDocument.querySelector(${JSON.stringify(q)}); if (!e) return null; const r = e.getBoundingClientRect();
+    return [F.left + z * r.left, F.top + z * r.top, z * r.width, z * r.height]`);
+  const ctrlKey = (key, code, vk) => cmd('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers: 2 })
+    .then(() => cmd('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers: 2 })).then(() => sleep(250));
+  const wheelAt = async ([x, y], dy, modifiers = 0, dx = 0) => { await mouse('mouseMoved', [x, y], { button: 'none', buttons: 0 });
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: dx, deltaY: dy, modifiers }); await sleep(300); };
+  const midDrag = async (a, [dx, dy]) => {
+    await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', x: a[0], y: a[1], button: 'middle', buttons: 4, clickCount: 1 });
+    for (let k = 1; k <= 4; k++) await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a[0] + dx * k / 4, y: a[1] + dy * k / 4, button: 'middle', buttons: 4 });
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', x: a[0] + dx, y: a[1] + dy, button: 'middle', buttons: 0, clickCount: 1 });
+    await sleep(250);
+  };
+  const dpr0 = await top(`return devicePixelRatio`);
+  const z0 = await zoomNow(), slide0 = await boxZ('#s2'), slideLocal0 = await ev(`return JSON.stringify(d.getElementById('s2').getBoundingClientRect())`);
+  check('zoom: at 100 % the frame has no transform', z0.z === 1 && !z0.tf && !z0.clip, JSON.stringify(z0));
+  // Ctrl+wheel over the slide: the point under the pointer stays, the slide is larger on the screen
+  const zp = [slide0[0] + slide0[2] * 0.3, slide0[1] + slide0[3] * 0.4];
+  await wheelAt(zp, -240, 2);
+  const z1w = await zoomNow(), slide1 = await boxZ('#s2');
+  check('zoom: Ctrl+wheel zooms the deck in (the slide grows on the screen)', z1w.z > 1.3 && Math.abs(slide1[2] / slide0[2] - z1w.z) < 0.01, JSON.stringify([z0, z1w, slide0, slide1]));
+  check('zoom: the point under the pointer stays', Math.abs(slide1[0] + slide1[2] * 0.3 - zp[0]) < 1.5 && Math.abs(slide1[1] + slide1[3] * 0.4 - zp[1]) < 1.5, JSON.stringify([zp, slide1]));
+  check('zoom: the deck keeps its layout (its fit is not refitted)', (await ev(`return JSON.stringify(d.getElementById('s2').getBoundingClientRect())`)) === slideLocal0);
+  check('zoom: the browser zoom is not used, the slide is not changed', (await top(`return devicePixelRatio`)) === dpr0 && (await active()) === 1);
+  check('zoom: the level is shown', /^\d+ %$/.test(await top(`return document.getElementById('toast').textContent`)), await top(`return document.getElementById('toast').textContent`));
+  // Ctrl + and Ctrl - zoom by 1.15 around the middle
+  await ctrlKey('=', 'Equal', 187);
+  const z2 = await zoomNow();
+  check('zoom: Ctrl = zooms in by 1.15', Math.abs(z2.z / z1w.z - 1.15) < 0.005, JSON.stringify([z1w.z, z2.z]));
+  await ctrlKey('-', 'Minus', 189);
+  check('zoom: Ctrl - zooms out by 1.15', Math.abs((await zoomNow()).z - z1w.z) < 0.005);
+  await ctrlKey('=', 'Equal', 187);
+  // the area on the slide stays on its content; a new area drawn while zoomed is where the mouse drew it
+  check('zoom: the area mark stays on its content', !!(await until(() => areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
+  await shot('11b-deck-zoomed.png');
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await realKey('r');
+  {
+    const [x, y, wd, ht] = await boxZ('#s2 h1'), a = [x + 0.1 * wd, y + 0.2 * ht], b = [x + 0.6 * wd, y + 0.8 * ht];
+    await mouse('mouseMoved', a, { button: 'none', buttons: 0 }); await mouse('mousePressed', a);
+    for (let k = 1; k <= 6; k++) await mouse('mouseMoved', [a[0] + (b[0] - a[0]) * k / 6, a[1] + (b[1] - a[1]) * k / 6]);
+    await mouse('mouseReleased', b); await sleep(300);
+  }
+  await typeReal('zoomed area');
+  const za = await until(() => stored(fileA).find(x => x.comment === 'zoomed area'), 5000);
+  check('zoom: r draws the area where the mouse drew it', za?.kind === 'area' && near2(za.anchor?.rect, [0.1, 0.2, 0.6, 0.8]), JSON.stringify(za));
+  // a on the element under the pointer: the point is where the pointer is
+  await press('Escape');
+  { const [x, y, wd, ht] = await boxZ('#s2 .pt'); await mouse('mouseMoved', [x + 0.25 * wd, y + 0.5 * ht], { button: 'none', buttons: 0 }); }
+  await realKey('a');
+  await typeReal('zoomed point');
+  const zt = await until(() => stored(fileA).find(x => x.comment === 'zoomed point'), 5000);
+  check('zoom: a takes the element and the point under the pointer', zt?.kind === 'element' && near2(zt.anchor?.at, [0.25, 0.5], 0.03), JSON.stringify(zt));
+  // a drag with the middle button pans; the slide is not changed by it
+  const zb0 = await zoomNow();
+  await midDrag([zb0.ox + 300, zb0.oy + 300], [-60, -40]);
+  const zb1 = await zoomNow();
+  check('zoom: a drag with the middle button pans', Math.abs(zb1.l - zb0.l + 60) < 1.5 && Math.abs(zb1.t - zb0.t + 40) < 1.5 && (await active()) === 1, JSON.stringify([zb0, zb1]));
+  check('zoom: the marks stay on their content after the pan', !!(await areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect)) && !!(await areaAt(za?.id, '#s2 h1', za?.anchor?.rect)));
+  // the deck does not scroll: the wheel moves the view
+  await wheelAt([zb1.ox + 300, zb1.oy + 300], 100);
+  const zb2 = await zoomNow();
+  check('zoom: on a deck the wheel moves the view', Math.abs(zb2.t - zb1.t + 100) < 1.5 && Math.abs(zb2.z - zb1.z) < 1e-6, JSON.stringify([zb1, zb2]));
+  // the card of the selected comment stays in the part of the page that is seen, at its usual size
+  const cardSeen = () => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), z = F.width / f.offsetWidth,
+    c = f.contentDocument.querySelector('#__jd_card .card'); if (!c) return null; const r = c.getBoundingClientRect();
+    const l = F.left + z * r.left, t = F.top + z * r.top, R = l + z * r.width, B = t + z * r.height;
+    return l >= f.offsetLeft - 1 && R <= f.offsetLeft + f.offsetWidth + 1 && t >= f.offsetTop - 1 && B <= f.offsetTop + f.offsetHeight + 1
+      && Math.abs(z * r.width - c.offsetWidth) < 2`);
+  await clickAt(await rowAt(za?.id));
+  await midDrag([zb2.ox + 300, zb2.oy + 300], [300, 0]);
+  check('zoom: the card stays inside what is seen of the zoomed page', !!(await until(cardSeen, 2000)),
+    JSON.stringify(await top(`const c = document.querySelector('iframe.on').contentDocument.querySelector('#__jd_card .card'); return c && c.getBoundingClientRect()`)));
+  await shot('11c-deck-zoomed-card.png');
+  // the page loaded again: the zoom stays
+  const zk = await zoomNow();
+  writeFileSync(deckA, readFileSync(deckA, 'utf8') + '\n<!-- again -->');
+  utimesSync(deckA, new Date(Date.now() - 3000), new Date(Date.now() - 3000));
+  await until(() => ev(`return d.documentElement.outerHTML.includes('again') && !!d.getElementById('__jd_marks')`), 15000);
+  await sleep(500);
+  const zr = await zoomNow();
+  check('zoom: the zoom stays when the page is loaded again', Math.abs(zr.z - zk.z) < 1e-6 && Math.abs(zr.l - zk.l) < 1 && Math.abs(zr.t - zk.t) < 1, JSON.stringify([zk, zr]));
+  // Ctrl 0: back to 100 %, exactly the layout from before
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await ctrlKey('0', 'Digit0', 48);
+  const zz = await zoomNow();
+  check('zoom: Ctrl 0 goes back to 100 %, no transform left', zz.z === 1 && !zz.tf && !zz.clip && zz.l === z0.l && zz.t === z0.t, JSON.stringify([z0, zz]));
+  check('zoom: the slide is where it was at 100 %', (await ev(`return JSON.stringify(d.getElementById('s2').getBoundingClientRect())`)) === slideLocal0);
+  // a page that scrolls: Ctrl+wheel zooms around the pointer, the wheel scrolls the page itself
+  run('t1', doc, '--live');
+  await until(() => ev(`return d.getElementById('intro') && d.title === 'p'`), 10000);
+  await ev(`w.scrollTo(0, 0); return 1`);
+  await sleep(200);
+  const ib0 = await boxZ('#intro'), ip = [ib0[0] + ib0[2] * 0.2, ib0[1] + ib0[3] * 0.5];
+  await wheelAt(ip, -360, 2);
+  const ib1 = await boxZ('#intro'), zn = await zoomNow();
+  check('zoom: Ctrl+wheel zooms a page around the pointer', zn.z > 1.5 && Math.abs(ib1[0] + ib1[2] * 0.2 - ip[0]) < 1.5 && Math.abs(ib1[1] + ib1[3] * 0.5 - ip[1]) < 1.5, JSON.stringify([ip, ib1, zn]));
+  await wheelAt(ip, 200);
+  const zn2 = await zoomNow();
+  check('zoom: on a page that scrolls the wheel scrolls the page', (await ev(`return w.scrollY`)) > 50 && zn2.l === zn.l && zn2.t === zn.t, JSON.stringify([zn, zn2, await ev(`return w.scrollY`)]));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await ctrlKey('0', 'Digit0', 48);
+  check('zoom: Ctrl 0 on the page', (await zoomNow()).z === 1);
+  check('zoom: the keys are in the key bar of a page', await top(`return !document.getElementById('fzoomp').hidden && document.getElementById('fzoom').hidden`));
 
   // 11. a picture: shown live on a page of its own, without --live; comments are areas and pins on it
   // a PNG of w x h pixels, two colours side by side (written with the Python of the system, no packages)
@@ -1058,6 +1168,98 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
   bad = spawnSync(venv, [brk, '--wait', '--timeout', '20', '--no-window', '--port', String(SP)], { env: env('t13'), encoding: 'utf8', timeout: 60000 });
   check('--wait on a picture that cannot be decoded ends with the error, status 1',
     bad.status === 1 && /window cannot show broken\.png/.test(bad.stderr), `${bad.status} ${bad.stdout} ${bad.stderr}`);
+
+  // 13. the place of a comment: the list and n in the order of the page; areas and pictures found again after an edit
+  {
+    const esc = async () => { await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await sleep(200); };
+    const focusPage = () => top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+    // a text selected in the page, then a and the comment
+    const onText = async (q, word, text) => {
+      await ev(`const e = d.querySelector(${JSON.stringify(q)}), t = e.firstChild, i = t.data.indexOf(${JSON.stringify(word)}), r = d.createRange();
+        r.setStart(t, i); r.setEnd(t, i + ${word.length}); w.getSelection().removeAllRanges(); w.getSelection().addRange(r); return 1`);
+      await focusPage(); await realKey('a'); await typeReal(text); await sleep(300); await esc();
+    };
+    const onArea = async (q, f0, f1, text) => { await focusPage(); await realKey('r'); await dragIn(q, f0, f1); await typeReal(text); await sleep(300); await esc(); };
+    const onElement = async (q, text) => { await pointAt(q); await focusPage(); await realKey('a'); await typeReal(text); await sleep(300); await esc(); };
+    const rows = () => top(`return [...document.querySelectorAll('#side .it')].map(r => r.dataset.id)`);
+    // n from no selection, through the whole list
+    const nOrder = async k => { await esc(); const out = []; for (let i = 0; i < k; i++) { await focusPage(); await realKey('n'); await sleep(150); out.push(await selId()); } await esc(); return out; };
+    const svg = c => 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="160"><rect width="400" height="160" fill="${c}"/></svg>`).toString('base64');
+    const placeDoc = join(site, 'place.html'), fileO = join(site, 'place.live.comments.json');
+    const placePage = (v, imgs, above = '') => `<!doctype html><meta charset="utf-8"><title>place</title><style>body{margin:20px;font:16px sans-serif}img{display:block;margin:4px 0}</style>
+<h1>${v}</h1><p id="p1">alpha words in the first paragraph</p>
+<div id="box">${above}<p>${imgs.map(c => `<img src="${svg(c)}">`).join('')}</p><p class="cap">a caption under the pictures</p></div>
+<p id="p2">omega words in the last paragraph</p>`;
+    const rewrite = async (v, imgs, above) => { writeFileSync(placeDoc, placePage(v, imgs, above)); utimesSync(placeDoc, new Date(Date.now() - 1000), new Date(Date.now() - 1000));
+      return until(async () => (await ev(`return d.querySelector('h1')?.textContent`)) === v, 15000); };
+    const imgQ = c => `#box img[src="${svg(c)}"]`;
+    writeFileSync(placeDoc, placePage('o1', ['red', 'green']));
+    utimesSync(placeDoc, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    run('t14', placeDoc, '--live');
+    check('place: the page runs', !!(await until(() => ev(`return d.title === 'place' && !!d.getElementById('__jd_marks')`), 15000)));
+    // made in another order than the page's
+    await onText('#p2', 'omega', 'O last');
+    await onArea(imgQ('green'), [0.1, 0.6], [0.9, 0.9], 'O green area');
+    await onElement(imgQ('green'), 'O green element');
+    await onText('#p1', 'alpha', 'O first');
+    await onArea(imgQ('red'), [0.1, 0.1], [0.5, 0.4], 'O red area');
+    const byC = c => stored(fileO).find(a => a.comment === c);
+    const want = ['O first', 'O red area', 'O green element', 'O green area', 'O last'].map(c => byC(c)?.id);
+    check('place: five comments saved', want.every(Boolean), JSON.stringify(stored(fileO).map(a => a.comment)));
+    check('place: the list is in the order of the page (top to bottom, on one picture by the place on it)',
+      !!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(want), 3000)), JSON.stringify([await rows(), want]));
+    check('place: n goes through them in the same order', JSON.stringify(await nOrder(5)) === JSON.stringify(want), JSON.stringify(want));
+    const ga = byC('O green area'), ge = byC('O green element');
+    check('place: an area is anchored to the picture it is drawn on, not to the box around it', ga?.anchor?.tag === 'img' && ga.anchor.id === 'box'
+      && near2(ga.anchor.rect, [0.1, 0.6, 0.9, 0.9]) && !!ga.anchor.img && ga.anchor.imgs?.length === 2, JSON.stringify(ga?.anchor).slice(0, 300));
+    // the mark of an element comment: on the box of the element
+    const elAt = (id, q) => ev(`const m = d.querySelector('#__jd_hl [data-id="${id}"]'), e = d.querySelector(${JSON.stringify(q)}); if (!m || !e) return null;
+      const a = m.getBoundingClientRect(), b = e.getBoundingClientRect(); return Math.abs(a.left - b.left + 2) < 1.5 && Math.abs(a.top - b.top + 2) < 1.5 && Math.abs(a.width - b.width - 4) < 1.5`);
+    const shown = async id => { await clickAt(await rowAt(id)); await sleep(300); };
+    // text put above the pictures, in the same box: the box grows, the area stays on its picture
+    await rewrite('o2', ['red', 'green'], '<p>new text above the pictures</p><p>and a second line of it</p>');
+    await shown(ga.id);
+    check('place: text put above a picture in its box: the area stays on the picture', !!(await until(() => areaAt(ga.id, imgQ('green'), ga.anchor.rect), 5000)));
+    await shot('14-place-area-after-insert.png');
+    // a picture put before it: the element comment and the area find the picture by its src
+    await rewrite('o3', ['red', 'blue', 'green']);
+    await shown(ge.id);
+    check('place: a picture put before it: the element comment stays on its picture', !!(await until(() => elAt(ge.id, imgQ('green')), 5000)));
+    check('place: and the area too', !!(await until(() => areaAt(ga.id, imgQ('green'), ga.anchor.rect), 3000)) && !byC('O green element').detached);
+    await shot('15-place-picture-inserted.png');
+    // the picture drawn again (a new src at its place): the comments stay on it
+    await rewrite('o4', ['red', 'lime']);
+    check('place: a picture drawn again at its place keeps its comments', !!(await until(() => elAt(ge.id, imgQ('lime')), 5000)) && !byC('O green element').detached);
+    // its place taken by a picture that was there before: detached, not put on the other picture
+    await rewrite('o5', ['blue', 'red']);
+    check('place: a picture that was there already at the place: the comment is detached',
+      !!(await until(() => byC('O green element')?.detached === true && byC('O green area')?.detached === true, 10000)), JSON.stringify(stored(fileO).map(a => [a.comment, a.detached])));
+    check('place: the area on the picture that moved stays on it', !!(await until(() => areaAt(byC('O red area').id, imgQ('red'), byC('O red area').anchor.rect), 3000)) && !byC('O red area').detached);
+    check('place: the detached ones are at the end of the list', !!(await until(async () => (await rows()).slice(-2).sort().join() === [ga.id, ge.id].sort().join(), 3000)), JSON.stringify(await rows()));
+    await shot('16-place-detached.png');
+
+    // a deck: by slide, also the hidden ones, then by the place on the slide
+    const deckO = join(site, 'deckO.html'), fileD = join(site, 'deckO.live.comments.json');
+    writeFileSync(deckO, deck("window.jdReveal = el => show(S.indexOf(el.closest('.slide')));"));
+    utimesSync(deckO, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    run('t15', deckO, '--live');
+    check('place deck: the page runs', !!(await until(() => ev(`return d.title === 'deck' && !!d.getElementById('__jd_marks') && typeof w.show === 'function'`), 15000)));
+    const slide = async k => { await ev(`w.show(${k}); return 1`); await sleep(300); };
+    await slide(2); await onText('#s3 p', 'gamma', 'D gamma');
+    await slide(0); await onArea('#s1 .pt', [0.5, 0.1], [0.9, 0.9], 'D alpha area');
+    await onText('#s1 h1', 'Alpha', 'D alpha heading');
+    await slide(1); await onElement('#s2 .pt', 'D beta element');
+    await onArea('#s2 .pt', [0.1, 0.1], [0.4, 0.9], 'D beta area');
+    const byD = c => stored(fileD).find(a => a.comment === c);
+    const wantD = ['D alpha heading', 'D alpha area', 'D beta area', 'D beta element', 'D gamma'].map(c => byD(c)?.id);
+    // on the paragraph of slide 2: the area starts at 10 % of its height, the element comment's point is at 50 %
+    check('place deck: the list is by slide, then by the place on it', !!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(wantD), 3000)),
+      JSON.stringify([await rows(), wantD, stored(fileD).map(a => a.comment)]));
+    await slide(2);
+    check('place deck: the same with another slide shown', JSON.stringify(await rows()) === JSON.stringify(wantD));
+    check('place deck: n goes through them in that order, showing their slides', JSON.stringify(await nOrder(5)) === JSON.stringify(wantD));
+  }
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {

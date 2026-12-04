@@ -927,6 +927,76 @@ ${hook}
   check('deck: a click on its row shows its slide and the area', !!(await until(async () => (await active()) === 1 && await areaAt(sa?.id, '#s2 .pt', sa?.anchor?.rect), 3000)));
   await shot('11-deck-area.png');
 
+  // A deck like a real one: a picture that a click zooms into an overlay, a print style that shows all
+  // slides. An area dragged past the edge of its slide, and a pin on the page around the slides, are
+  // on the shown slide, not on <body> (which is shown with every slide); an older area on <body> is detached.
+  {
+    const pic = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>')}`;
+    const deckZ = join(site, 'deckZ.html'), fileZ = join(site, 'deckZ.live.comments.json');
+    writeFileSync(deckZ, deck(`window.jdReveal = el => show(S.indexOf(el.closest('.slide')));
+const Z = document.getElementById('zoom');
+addEventListener('click', e => { if (Z.classList.contains('on')) { Z.classList.remove('on'); e.stopPropagation(); return; } if (e.target.tagName == 'IMG') { Z.querySelector('img').src = e.target.src; Z.classList.add('on'); e.stopPropagation(); } }, true);`)
+      .replace('</style>', '#zoom{position:fixed;inset:0;background:rgba(0,0,0,.85);display:none;z-index:10}#zoom.on{display:flex}@media print{.slide{display:block!important;position:relative}}</style>')
+      .replace('<p class="pt">beta body text</p>', `<p class="pt">beta body text</p><img class="pic" src="${pic}" style="width:200px;height:100px">`)
+      .replace('</div>\n<script>', '</div><div id="zoom"><img alt=""></div>\n<script>'));
+    utimesSync(deckZ, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    run('t8', deckZ, '--live');
+    check('deck Z: the page runs', !!(await until(() => ev(`return d.title === 'deck' && !!d.getElementById('__jd_marks') && !!d.getElementById('zoom')`), 15000)));
+    await ev(`w.show(1); return 1`);
+    await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+    await sleep(300);
+    await realKey('r');
+    await dragIn('#s2', [0.85, 0.3], [1.06, 0.6]);
+    await typeReal('past the edge');
+    const pe = await until(() => stored(fileZ).find(x => x.comment === 'past the edge'), 5000);
+    check('deck Z: an area dragged past the edge of its slide is anchored in the slide, not on <body>',
+      pe?.kind === 'area' && pe.anchor?.id === 's2' && pe.anchor.tag !== 'body' && pe.anchor.rect?.[2] > 1, JSON.stringify(pe?.anchor));
+    await press('Escape');
+    await ev(`w.show(0); return 1`);
+    check('deck Z: on another slide that area is not drawn', !!(await until(() => ev(`return !d.querySelector('#__jd_hl [data-id="${pe?.id}"]') && d.querySelector('.slide.active').id === 's1'`), 3000)));
+    await clickAt(await rowAt(pe?.id));
+    check('deck Z: a click on its row shows its slide and the area', !!(await until(async () => (await active()) === 1
+      && await ev(`const m = d.querySelector('#__jd_hl [data-id="${pe?.id}"]'); return !!m && m.getBoundingClientRect().width > 0`), 3000)), String(await active()));
+    // a pin on the dark page beside the slide
+    await press('Escape');
+    await ev(`w.show(2); return 1`);
+    await sleep(300);
+    // the dark page around the slide: below it, or beside it when the slide fills the height of the frame
+    const [sx, sy, sw, sh] = await boxOf('#s3'), fr = await top(`const r = document.querySelector('iframe.on').getBoundingClientRect(); return [r.right, r.bottom]`);
+    const pp = fr[1] - (sy + sh) > 20 ? [sx + sw / 2, sy + sh + 10] : [sx + sw + 10, sy + sh / 2];
+    check('deck Z: there is page around the slide', fr[1] - (sy + sh) > 20 || fr[0] - (sx + sw) > 20, JSON.stringify([sx, sy, sw, sh, fr]));
+    await realKey('r');
+    await mouse('mouseMoved', pp, { button: 'none', buttons: 0 }); await mouse('mousePressed', pp); await mouse('mouseReleased', pp); await sleep(300);
+    await typeReal('beside the slide');
+    const bp = await until(() => stored(fileZ).find(x => x.comment === 'beside the slide'), 5000);
+    check('deck Z: a pin beside the slide is on the shown slide', bp?.kind === 'pin' && bp.anchor?.id === 's3', JSON.stringify(bp?.anchor));
+    await press('Escape');
+    await ev(`w.show(0); return 1`);
+    check('deck Z: on another slide that pin is not drawn', !!(await until(() => ev(`return !d.querySelector('#__jd_dots [data-id="${bp?.id}"]')`), 3000)));
+    // the picture zoomed by the deck's overlay: the marks of the other slides stay hidden
+    await ev(`w.show(1); return 1`);
+    await clickAt(await inWin('#s2 .pic'));
+    check('deck Z: a click on the picture opens the deck\'s overlay', !!(await ev(`return d.getElementById('zoom').classList.contains('on')`)));
+    check('deck Z: with the overlay open, only the marks of the shown slide are drawn', !!(await until(() => ev(`return !d.querySelector('#__jd_dots [data-id="${bp?.id}"]')`), 3000)));
+    await clickAt(await inWin('#zoom'));
+    // an area on <body> saved by an older just-doc is detached in a deck, not drawn on every slide
+    const old = { id: 'Lold0body', kind: 'area', text: '', comment: 'old body area', created: new Date().toISOString(), replies: [],
+                  anchor: { id: null, src: null, path: null, selector: 'body', tag: 'body', quote: '', prefix: '', suffix: '', rect: [0.9, 0.2, 1.02, 0.5] } };
+    const all = JSON.parse(readFileSync(fileZ, 'utf8'));
+    all.annots.push(old);
+    writeFileSync(fileZ, JSON.stringify(all));
+    writeFileSync(deckZ, readFileSync(deckZ, 'utf8') + '\n<!-- again -->');
+    utimesSync(deckZ, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+    check('deck Z: an older area on <body> is detached and not drawn', !!(await until(async () => stored(fileZ).find(x => x.id === old.id)?.detached === true
+      && await ev(`return !d.querySelector('#__jd_hl [data-id="${old.id}"]')`), 15000)), JSON.stringify(stored(fileZ).find(x => x.id === old.id)));
+    await shot('11d-deck-edge.png');
+    // back to deck A, its second slide and its area, for the zoom below
+    run('t8', deckA, '--live');
+    await until(() => ev(`return d.title === 'deck' && !d.getElementById('zoom')`), 10000);
+    await clickAt(await rowAt(sa?.id));
+    await until(async () => (await active()) === 1, 3000);
+  }
+
   // 10b. zoom of a live page from outside: Ctrl+wheel, Ctrl +/-/0, pans; a deck's slide grows with it
   // the zoom of the shown frame and the place of its box on the screen; boxZ: an element of the page on the screen
   const zoomNow = () => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect();

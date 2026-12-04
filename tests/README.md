@@ -35,7 +35,8 @@ brought into view only then. Zoom of a live page (real Ctrl+wheel and keys): a d
 grows around the pointer, `r` and `a` hit where the mouse is, the middle button and the wheel pan,
 the card stays in what is seen, the zoom stays on a reload, `Ctrl+0` gives back the exact layout. Zoomed out below 100 %: the deck's slide is drawn smaller, the card stands beside it (not over it, in the window, at its usual size), Ctrl+wheel beside the page zooms, typing, Enter and Esc work in the card, and with no room the card is under its mark; at 100 % the card stands beside a narrow column. The place of a comment: comments
 made out of order are listed, and gone through with `n`, in the order of the page, on a page and
-in a deck; an area drawn on a picture is anchored to the picture and stays on it when text is put
+in a deck; in a deck an area dragged past the edge of its slide and a pin beside it are on that slide, not on
+`<body>` (an older one on `<body>` is detached); an area drawn on a picture is anchored to the picture and stays on it when text is put
 above it in its box; comments on a picture stay on it when a picture is put before it or it is
 drawn again, and are detached when an older picture takes its place. A PDF of the "other machine" is shown here, its
 comments are saved there and Ctrl+Enter ends its `--wait`. A picture that cannot be

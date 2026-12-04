@@ -148,6 +148,9 @@ const LIVE = (() => {
     // an element with an id (or data-src) that is gone was removed: its text elsewhere is another element
     if (a.kind !== 'text' && (an.id || an.src)) return null;
     if (a.kind !== 'text') {
+      // an area or a pin on the whole page of a deck (saved by an older just-doc) would be shown on
+      // every slide, and no slide is its own: it is detached
+      if (an.tag === 'body' && shownSlide(doc)) return null;
       // by the selector, else the element of that tag around its text
       const h = an.quote && findText(doc.body, an.quote)[0];
       let el = placed(doc, null, an);
@@ -196,6 +199,22 @@ const LIVE = (() => {
       slide = e;
     }
     return slide;
+  }
+
+  // the slide that a deck shows now; null on a page that is not a deck
+  function shownSlide(doc) {
+    const w = doc.defaultView;
+    for (const x of doc.body?.querySelectorAll('*') || []) {
+      if (isSlide(x)) return [...x.parentElement.children].find(y => y.localName === x.localName && w.getComputedStyle(y).display !== 'none') || null;
+    }
+    return null;
+  }
+
+  // In a deck an area, a pin or an element comment is on the slide that is shown, never on the page
+  // around it (<body>, <html> or a box that holds all the slides): that is shown with every slide.
+  function onSlide(doc, e) {
+    const s = shownSlide(doc);
+    return s && (!e || e === doc.body || e === doc.documentElement || (e !== s && e.contains(s))) ? s : e;
   }
 
   // whether the place of a comment is on the page but not shown (on another slide of a deck)
@@ -1528,6 +1547,7 @@ const LIVE = (() => {
     // is drawn again; anything else is the element itself, anchored by the id around it and the path from there
     const k = e && e.closest('svg, canvas, .js-plotly-plot') && keyed(e);
     if (k && k !== doc.body && k !== doc.documentElement) e = k;
+    e = e && onSlide(doc, e);
     if (!e || e === doc.body || e === doc.documentElement) { toast('Select text or point at an element with the mouse, then press a', true); return; }
     const rect = e.getBoundingClientRect();
     // the text of a plot or a drawing is tick labels and the like, no help for finding it again
@@ -1625,7 +1645,7 @@ const LIVE = (() => {
       const at = sc.pick(x, y);
       if (at) { const anchor = anchorOf(doc, sc, '', '', ''); anchor.scene = at; newComment(st, 'element', '', anchor); return; }
     }
-    e = anchorElement(doc, e) || doc.body;
+    e = onSlide(doc, anchorElement(doc, e) || doc.body);
     const anchor = placeAnchor(doc, e), b = (anchor.tag === 'body' ? doc.body : e).getBoundingClientRect();
     anchor.at = [frac((x - b.left) / (b.width || 1)), frac((y - b.top) / (b.height || 1))];
     newComment(st, 'pin', anchor.quote, anchor);
@@ -1640,6 +1660,8 @@ const LIVE = (() => {
     const doc = st.f.contentDocument, holds = b => b.left <= r[0] + 1 && b.top <= r[1] + 1 && b.right >= r[2] - 1 && b.bottom >= r[3] - 1;
     let e = pageAt(doc, (r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
     while (e && e !== doc.body && e !== doc.documentElement && !holds(e.getBoundingClientRect())) e = e.parentElement;
+    // in a deck an area that goes past the slide's edge is still on the slide (its rect then goes past 1)
+    e = onSlide(doc, e);
     const area = Math.max(1, (r[2] - r[0]) * (r[3] - r[1])), fit = x => {
       const b = x.getBoundingClientRect(), w = Math.min(b.right, r[2]) - Math.max(b.left, r[0]), h = Math.min(b.bottom, r[3]) - Math.max(b.top, r[1]);
       return w > 0 && h > 0 ? (w * h) ** 2 / (area * b.width * b.height) : 0;

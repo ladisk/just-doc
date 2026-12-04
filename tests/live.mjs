@@ -1376,6 +1376,18 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('place: the list is in the order of the page (top to bottom, on one picture by the place on it)',
       !!(await until(async () => JSON.stringify(await rows()) === JSON.stringify(want), 3000)), JSON.stringify([await rows(), want]));
     check('place: n goes through them in the same order', JSON.stringify(await nOrder(5)) === JSON.stringify(want), JSON.stringify(want));
+    // a click on the window (here the hint bar) leaves the keyboard there: n still works, and the page takes the keyboard back
+    {
+      await esc();
+      const [fx, fy] = await top(`const r = document.getElementById('foot').getBoundingClientRect(); return [r.left + 5, r.top + r.height / 2]`);
+      for (const type of ['mousePressed', 'mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, x: fx, y: fy, button: 'left', clickCount: 1 });
+      await sleep(150);
+      const outside = await top(`return document.activeElement === document.body && document.hasFocus()`);
+      await realKey('n'); await sleep(150);
+      check('click on the window: n still goes to the first comment', outside && (await selId()) === want[0], JSON.stringify([outside, await selId()]));
+      check('click on the window: the page has the keyboard again', await top(`return document.activeElement === document.querySelector('iframe.on')`));
+      await esc();
+    }
     const ga = byC('O green area'), ge = byC('O green element');
     check('place: an area is anchored to the picture it is drawn on, not to the box around it', ga?.anchor?.tag === 'img' && ga.anchor.id === 'box'
       && near2(ga.anchor.rect, [0.1, 0.6, 0.9, 0.9]) && !!ga.anchor.img && ga.anchor.imgs?.length === 2, JSON.stringify(ga?.anchor).slice(0, 300));

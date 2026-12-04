@@ -541,9 +541,22 @@ window.tabKey = key => {
 document.addEventListener('keydown', e => {
   const key = !e.ctrlKey && !e.altKey && (e.key === 'H' || e.key === 'L') ? (e.key === 'H' ? 'ArrowLeft' : 'ArrowRight')
             : (e.altKey && !e.ctrlKey) || (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'w') ? e.key : '';
-  if (key && window.tabKey(key)) e.preventDefault();
+  if (key && window.tabKey(key)) { e.preventDefault(); return; }
+  // any other key goes to the shown tab, which takes the keyboard back: a click on the window
+  // (the list of comments, the tab bar) left the keyboard here, and n, p, Ctrl+Enter must still work
+  const f = frames[active], t = tabs.find(t => t.id === active);
+  const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
+  if (f && t && !typing && !document.getElementById('help')?.classList.contains('open') && !['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) {
+    if (t.live) { if (LIVE.key(e, t.id)) e.preventDefault(); }
+    else {
+      e.preventDefault();
+      f.contentWindow.document?.body?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }));
+    }
+    if (!document.activeElement?.closest?.('.jdhost') && !document.getElementById('hist')?.classList.contains('open')) f.contentWindow.focus();
+    if (e.defaultPrevented) return;
+  }
   // the browser's own zoom would zoom the tab bar and every page: the pages zoom themselves
-  else if (e.ctrlKey && !e.altKey && ['+', '=', '-', '0'].includes(e.key)) e.preventDefault();
+  if (e.ctrlKey && !e.altKey && ['+', '=', '-', '0'].includes(e.key)) e.preventDefault();
 });
 addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
 // (not when the field of a comment card in this window took it: a live page zoomed out, live.js)

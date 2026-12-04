@@ -174,6 +174,15 @@ try {
   await key('p'); await sleep(400);
   const f3 = await framed(), c3 = await cardText();
   check('p returns to the first comment', f3 === f1 && marker(c3) === 1, `row=${f3} card=${(c3 || '').slice(0, 80)}`);
+  // a click on the window outside the viewer leaves the keyboard there: a real n still reaches the viewer
+  {
+    const [fx, fy] = (await cmd('Runtime.evaluate', { expression: `(()=>{const r=document.getElementById('foot').getBoundingClientRect(); return [r.left+5, r.top+r.height/2]})()`, returnByValue: true })).result.value;
+    await mouse('mousePressed', fx, fy); await mouse('mouseReleased', fx, fy); await sleep(150);
+    const where = (await cmd('Runtime.evaluate', { expression: `document.activeElement.tagName + ' ' + document.hasFocus()`, returnByValue: true })).result.value;
+    for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: 'n', code: 'KeyN', text: type === 'keyDown' ? 'n' : undefined, windowsVirtualKeyCode: 78 });
+    await sleep(400);
+    check('after a click on the window, n still reaches the PDF viewer', (await framed()) === f2, `${where} row=${await framed()}`);
+  }
 
   // a window where the margin right of a centred page is too narrow for the card, but both
   // margins together are wide enough: the pages move left and the card stands beside them

@@ -230,15 +230,24 @@ const LIVE = (() => {
 
   // The frame keeps its size, so the page lays out as before (a deck fits its slide to the same
   // window), and is drawn z times larger: scale(z), moved by the pan (x, y: screen pixels from the
-  // corner of the frame's box) and clipped to that box. st.zoom is null at z = 1. A picture zooms
-  // itself (PICTURE_JS in __init__.py) and is left out.
+  // corner of the frame's box) and clipped to that box. st.zoom is null at z = 1. Below 1 the page is
+  // drawn smaller, in the middle of the box or further left when the card needs the room on its right
+  // (as in the PDF viewer), and the card is drawn in the window of just-doc beside it (home). A picture
+  // zooms itself (PICTURE_JS in __init__.py) and is left out.
   const picture = t => /\.(png|jpe?g|webp|gif|svg)$/i.test(t?.name || '');
   const zoomOf = st => st?.zoom?.z || 1;
-  const ZSTEP = 1.15;
+  const ZSTEP = 1.15, ZMIN = 0.3, CARD_ROOM = 360, CARD_MIN = 330;
+  const big = st => zoomOf(st) > 1;
+
+  // zoomed out: where the drawn page starts in its box
+  function shiftOf(st) {
+    const free = st.f.offsetWidth * (1 - st.zoom.z);
+    return free / 2 >= CARD_ROOM || free < CARD_ROOM + 12 ? free / 2 : free - CARD_ROOM;
+  }
 
   function applyZoom(st) {
     const zm = st.zoom, W = st.f.offsetWidth, H = st.f.offsetHeight;
-    if (zm) {
+    if (zm?.z > 1) {
       zm.x = Math.max(0, Math.min(zm.x, W * (zm.z - 1)));
       zm.y = Math.max(0, Math.min(zm.y, H * (zm.z - 1)));
     }
@@ -247,6 +256,7 @@ const LIVE = (() => {
       if (!zm) { f.style.transform = f.style.transformOrigin = f.style.clipPath = ''; continue; }
       const { z, x, y } = zm;
       f.style.transformOrigin = '0 0';
+      if (z < 1) { f.style.transform = `translate(${shiftOf(st)}px, 0) scale(${z})`; f.style.clipPath = ''; continue; }
       f.style.transform = `translate(${-x}px, ${-y}px) scale(${z})`;
       f.style.clipPath = `inset(${y / z}px ${W - (x + W) / z}px ${H - (y + H) / z}px ${x / z}px)`;
     }
@@ -254,24 +264,24 @@ const LIVE = (() => {
 
   // the part of the frame's window that is seen, in its own coordinates (its viewport)
   function seen(st) {
-    const z = zoomOf(st), x = (st.zoom?.x || 0) / z, y = (st.zoom?.y || 0) / z;
+    const z = Math.max(1, zoomOf(st)), x = (st.zoom?.x || 0) / z, y = (st.zoom?.y || 0) / z;
     return { x, y, w: st.f.offsetWidth / z, h: st.f.offsetHeight / z };
   }
 
   // zoom to z around the point (lx, ly) of the frame's window, which stays where it is on the screen;
   // without a point around the middle of what is seen
   function setZoom(st, z, lx, ly) {
-    const was = zoomOf(st), v = seen(st), x0 = st.zoom?.x || 0, y0 = st.zoom?.y || 0;
+    const was = Math.max(1, zoomOf(st)), v = seen(st), x0 = st.zoom?.x || 0, y0 = st.zoom?.y || 0;
     lx ??= v.x + v.w / 2;
     ly ??= v.y + v.h / 2;
-    z = Math.min(8, Math.max(1, z));
-    st.zoom = z < 1.001 ? null : { z, x: lx * z - (lx * was - x0), y: ly * z - (ly * was - y0) };
+    z = Math.min(8, Math.max(ZMIN, z));
+    st.zoom = Math.abs(z - 1) < 0.001 ? null : z < 1 ? { z, x: 0, y: 0 } : { z, x: lx * z - (lx * was - x0), y: ly * z - (ly * was - y0) };
     marks(st);
     toast(Math.round(zoomOf(st) * 100) + ' %');
   }
 
   function pan(st, dx, dy) {
-    if (!st.zoom) return;
+    if (!big(st)) return;
     st.zoom.x += dx;
     st.zoom.y += dy;
     applyZoom(st);
@@ -281,7 +291,7 @@ const LIVE = (() => {
   // zoomed: the box r (the frame's window) is brought into what is seen, when it is not
   function zoomTo(st, r) {
     const zm = st.zoom;
-    if (!zm) return;
+    if (!big(st)) return;
     const W = st.f.offsetWidth, H = st.f.offsetHeight, l = r.left * zm.z - zm.x, t = r.top * zm.z - zm.y;
     const rr = r.right * zm.z - zm.x, b = r.bottom * zm.z - zm.y;
     if (l < 0 || rr > W) zm.x += (l + rr - W) / 2;
@@ -317,12 +327,20 @@ const LIVE = (() => {
         setZoom(st, zoomOf(st) * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY);
         return;
       }
-      if (!st.zoom || scrolls(e.target, e.deltaX, e.deltaY)) return;
+      if (!big(st) || scrolls(e.target, e.deltaX, e.deltaY)) return;
       e.preventDefault();
       const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? st.f.offsetHeight : 1;
       pan(st, e.deltaX * k, e.deltaY * k);
     }, { passive: false });
   }
+
+  // zoomed out, the pointer can be beside the drawn page, over the window of just-doc: Ctrl+wheel zooms there too
+  addEventListener('wheel', e => {
+    const st = S[active], z = zoomOf(st);
+    if (!e.ctrlKey || !st || z >= 1 || picture(st.t) || e.target.closest?.('#side, #tabs, #groups')) return;
+    const F = st.f.getBoundingClientRect();
+    setZoom(st, z * Math.exp(-e.deltaY * 0.0015), (e.clientX - F.left) / z, (e.clientY - F.top) / z);
+  }, { passive: false });
 
   // ---- storage ----
 
@@ -1032,17 +1050,59 @@ const LIVE = (() => {
     return e;
   };
 
+  // The layer of the card: in the page, or zoomed out in the window of just-doc, over the free room
+  // beside the drawn page (a frame draws nothing outside its box); the other one is emptied
+  function home(st) {
+    const inPage = st.f.contentDocument?.getElementById('__jd_card');
+    if (zoomOf(st) >= 1) { if (st.host?.firstChild) { st.host.replaceChildren(); delete st.host.dataset.sig; } return inPage; }
+    if (!st.host?.isConnected) {
+      if (!document.getElementById('jdhostcss')) {
+        const css = document.createElement('style');
+        css.id = 'jdhostcss';
+        css.textContent = LAYER_CSS.replaceAll('#__jd_card', '.jdhost') + '\n.jdhost { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 15; }';
+        document.head.append(css);
+      }
+      st.host = document.createElement('div');
+      st.host.className = 'jdhost';
+      // a press on the card outside the field keeps the field open
+      st.host.addEventListener('mousedown', e => { if (st.editing && e.target.localName !== 'textarea') e.preventDefault(); });
+      document.body.append(st.host);
+    }
+    if (inPage?.firstChild) { inPage.replaceChildren(); delete inPage.dataset.sig; }
+    st.host.style.display = st.t.id === active ? '' : 'none';
+    return st.host;
+  }
+
+  // The part of the frame's window (left and right, its coordinates) that the content of the page
+  // takes: the boxes of the shown children of <body>, and down while one is as wide as the window and
+  // has no background of its own (a wrapper, the stage of a deck; a slide is a box that is seen), so a
+  // narrow column or a letterboxed slide leaves room beside it
+  function contentBox(doc) {
+    const W = doc.documentElement.clientWidth, w = doc.defaultView;
+    const plain = e => { const s = w.getComputedStyle(e); return s.backgroundImage === 'none' && /^rgba\(.*, 0\)$|^transparent$/.test(s.backgroundColor); };
+    let e = doc.body;
+    for (let depth = 0; e && depth < 5; depth++) {
+      const kids = [...e.children].filter(k => k.id !== '__jd_marks').map(k => [k, k.getBoundingClientRect()]).filter(([, r]) => r.width && r.height);
+      if (!kids.length || [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) break;
+      const l = Math.min(...kids.map(([, r]) => r.left)), r = Math.max(...kids.map(([, r]) => r.right));
+      if (kids.length > 1 || r - l < W - 2 || !plain(kids[0][0])) return { l, r };
+      e = kids[0][0];
+    }
+    const r = e?.getBoundingClientRect();
+    return r ? { l: r.left, r: r.right } : { l: 0, r: W };
+  }
+
   // The card: one box for a comment and what belongs to it, beside or under its mark. It shows your
   // comment, the last replies, the changes near it and the keys; the field to write in is at its bottom.
   // The change that n went to without a comment has a card of its own (dashed when nobody asked for it).
   function card(st) {
-    const doc = st.f.contentDocument, box = doc.getElementById('__jd_card');
+    const box = home(st), doc = box.ownerDocument;
     const sub = st.oldShown ? null : subject(st), a = sub?.a || null, ed = a && st.editing?.id === a.id ? st.editing : null;
     if (!sub) { if (box.firstChild) box.replaceChildren(); delete box.dataset.sig; return; }
-    const items = navItems(st), key = a ? 'c' + a.id : sub.it.key, at = items.findIndex(x => x.key === key);
+    const items = navItems(st), itKey = a ? 'c' + a.id : sub.it.key, at = items.findIndex(x => x.key === itKey);
     const [, word] = a ? standing(st, a) : ['', ''];
     // the card is built again only when something in it changed, so the field keeps what is typed
-    const sig = JSON.stringify([a, ed && ed.mode, at, items.length, word, a && unseen(a), sub.marks.map(m => m.sig), key, !!st.changes]);
+    const sig = JSON.stringify([a, ed && ed.mode, at, items.length, word, a && unseen(a), sub.marks.map(m => m.sig), itKey, !!st.changes]);
     if (box.dataset.sig === sig && box.firstChild) return;
     box.dataset.sig = sig;
     box.replaceChildren();
@@ -1085,6 +1145,8 @@ const LIVE = (() => {
       ta.value = ed.text || '';
       ta.oninput = () => ed.text = ta.value;
       ta.onkeydown = ev => {
+        // in the window of just-doc the keys of the page (Ctrl+Enter, the zoom) do not come by the page first
+        if (doc === document && key(ev, st.t.id)) { ev.preventDefault(); ev.stopPropagation(); return; }
         ev.stopPropagation();
         if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey) { ev.preventDefault(); commit(st, ta.value); }
         else if (ev.key === 'Escape') { ev.preventDefault(); cancel(st); }
@@ -1094,7 +1156,7 @@ const LIVE = (() => {
       box.append(c);
       const into = () => {
         if (!ta.isConnected || st.editing?.id !== a.id || (doc.activeElement === ta && doc.hasFocus())) return;
-        st.f.contentWindow.focus();
+        doc.defaultView.focus();
         ta.focus({ preventScroll: true });
         ta.setSelectionRange(ta.value.length, ta.value.length);
       };
@@ -1112,39 +1174,55 @@ const LIVE = (() => {
     box.append(c);
   }
 
-  // beside its mark when there is room, else under it; scrolls with the page
+  // Beside the content of the page when there is room there (a margin made by zooming out, a narrow
+  // column, a letterboxed slide), so that it covers none of it; else beside its mark, else under it.
+  // In the page it scrolls with it; zoomed out it is in the window of just-doc, placed on the screen.
   function placeCard(st) {
-    const doc = st.f.contentDocument, w = st.f.contentWindow, box = doc.getElementById('__jd_card'), c = box?.querySelector('.card');
+    const doc = st.f.contentDocument, w = st.f.contentWindow, box = home(st), c = box?.querySelector('.card');
     for (const l of box?.querySelectorAll('.link') || []) l.remove();
     if (!c) return;
     const sub = subject(st), a = sub?.a;
-    const rects = !sub ? [] : a ? rectsOf(st, a) : sub.marks.flatMap(m => changeRects(st, m));
-    // zoomed, only a part of the window is seen: the card stays in it, at its usual size on the screen
-    const z = zoomOf(st), v = seen(st), sx = w.scrollX + v.x, sy = w.scrollY + v.y;
-    const vw = Math.min(doc.documentElement.clientWidth - v.x, v.w), vh = Math.min(w.innerHeight - v.y, v.h), gap = 10;
-    c.style.transform = z === 1 ? '' : `scale(${1 / z})`;
+    const rects0 = !sub ? [] : a ? rectsOf(st, a) : sub.marks.flatMap(m => changeRects(st, m));
+    // page coordinates to the coordinates of the card's layer, and the part of it that is seen
+    const z = zoomOf(st), out = z < 1, F = st.f.getBoundingClientRect(), v = seen(st);
+    const k = out ? z : 1, tx = x => out ? F.left + (x - w.scrollX) * z : x, ty = y => out ? F.top + (y - w.scrollY) * z : y;
+    const view = out ? { x: st.f.offsetLeft, y: st.f.offsetTop, w: st.f.offsetWidth, h: st.f.offsetHeight }
+                     : { x: w.scrollX + v.x, y: w.scrollY + v.y, w: Math.min(doc.documentElement.clientWidth - v.x, v.w), h: Math.min(w.innerHeight - v.y, v.h) };
+    const sx = view.x, sy = view.y, vw = view.w, vh = view.h, gap = 10;
+    // zoomed in, only a part of the window is seen: the card stays in it, at its usual size on the screen
+    const cs = out ? 1 : 1 / z;
+    c.style.transform = cs === 1 ? '' : `scale(${cs})`;
     c.style.transformOrigin = '0 0';
-    c.style.maxWidth = Math.min(460, (vw - 16) * z) + 'px';
-    const cw = c.offsetWidth / z, ch = c.offsetHeight / z;
-    if (!rects.length) {
+    c.style.maxWidth = Math.min(460, vw - 16) / cs + 'px';
+    let cw = c.offsetWidth * cs, ch = c.offsetHeight * cs;
+    if (!rects0.length) {
       // a comment that is not on the page: the card stands in the corner
       c.style.left = sx + Math.max(8, vw - cw - 16) + 'px';
       c.style.top = sy + 10 + 'px';
       return;
     }
+    const rects = rects0.map(r => ({ l: tx(r.l), t: ty(r.t), w: r.w * k, h: r.h * k }));
     // beside the text it belongs to, not beside the words: the card would cover the rest of the line
     const range = a ? st.where[a.id]?.range : sub.marks[0]?.ranges?.[0];
     let block = range ? elementOf(range.commonAncestorContainer) : null;
     while (block?.parentElement && /^inline|^contents/.test(w.getComputedStyle(block).display)) block = block.parentElement;
-    const left = Math.min(...rects.map(r => r.l)), right = Math.max(...rects.map(r => r.l + r.w), block ? block.getBoundingClientRect().right + w.scrollX : 0);
+    const left = Math.min(...rects.map(r => r.l)), right = Math.max(...rects.map(r => r.l + r.w), block ? tx(block.getBoundingClientRect().right + w.scrollX) : -Infinity);
     const top = Math.min(...rects.map(r => r.t)), low = Math.max(...rects.map(r => r.t + r.h));
+    // the room beside the content: the card takes its width, down to CARD_MIN
+    const edge = Math.max(right, tx(contentBox(doc).r + w.scrollX)), room = sx + vw - 4 - edge - gap, fits = e => e + gap + cw <= sx + vw - 4;
+    if (room >= CARD_MIN && room < cw) {
+      c.style.maxWidth = Math.floor(room) / cs + 'px';
+      cw = c.offsetWidth * cs;
+      ch = c.offsetHeight * cs;
+    }
+    const side = fits(edge) ? edge : fits(right) ? right : null;
     let x, y;
-    if (right + gap + cw <= sx + vw - 4) {
-      x = right + gap;
+    if (side !== null) {
+      x = side + gap;
       y = top - 12;
-      const link = css => { const d = el(doc, 'div', '', 'link'); d.style.cssText = css; box.append(d); };
+      const link = css => { const d = el(box.ownerDocument, 'div', '', 'link'); d.style.cssText = css; box.append(d); };
       link(`left:${right + 3}px;top:${top - 3}px;width:3px;height:${low - top + 6}px`);
-      link(`left:${right + 3}px;top:${top - 3}px;width:${gap}px;height:2px`);
+      link(`left:${right + 3}px;top:${top - 3}px;width:${x - right}px;height:2px`);
     } else {
       x = Math.max(sx + 4, Math.min(left, sx + vw - cw - 4));
       y = low + 6;
@@ -1811,7 +1889,7 @@ const LIVE = (() => {
       // r: draw an area to comment on, or click for a pin
       case 'r': drawMode(st, !st.drawing); return true;
       // zoomed: Space held with a drag pans
-      case ' ': if (!st.zoom) return false; st.space = true; return true;
+      case ' ': if (!big(st)) return false; st.space = true; return true;
       case 'Escape':
         if (st.drawing) { drawMode(st, false); return true; }
         if (st.oldShown) { showOld(st, null); return true; }
@@ -1837,7 +1915,7 @@ const LIVE = (() => {
     let held = null;
     zoomWheel(st, w);
     w.addEventListener('mousedown', e => {
-      if (!st.zoom || st.drawing || !(e.button === 1 || (e.button === 0 && st.space))) return;
+      if (!big(st) || st.drawing || !(e.button === 1 || (e.button === 0 && st.space))) return;
       held = [e.screenX, e.screenY];
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -1925,7 +2003,7 @@ const LIVE = (() => {
     if (n > before && !st.editing) toast(`${n} new ${n > 1 ? 'replies' : 'reply'} — n goes to the next one`);
   }
 
-  function forget(id) { S[id]?.old?.remove(); delete S[id]; }
+  function forget(id) { S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
 
   // the page moves under the marks when its layout changes (a plot is drawn, a window resized)
   setInterval(() => { const st = S[active]; if (st) marks(st); }, 1000);

@@ -1037,6 +1037,102 @@ ${hook}
   check('zoom: Ctrl 0 on the page', (await zoomNow()).z === 1);
   check('zoom: the keys are in the key bar of a page', await top(`return !document.getElementById('fzoomp').hidden && document.getElementById('fzoom').hidden`));
 
+  // 10c. zoomed out below 100 %: the page is drawn smaller, a deck's slide with it, and the card stands in the
+  // free room beside it (in the window of just-doc), at its usual size; with no room it is under its mark as before
+  const outEnter = () => Promise.all([cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }),
+    cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })]);
+  const hostCard = () => top(`const c = document.querySelector('.jdhost .card'); if (!c || !c.offsetParent) return null; const r = c.getBoundingClientRect(),
+    f = document.querySelector('iframe.on'); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, ow: c.offsetWidth, fl: f.offsetLeft, ft: f.offsetTop, fr: f.offsetLeft + f.offsetWidth,
+    fb: f.offsetTop + f.offsetHeight, links: document.querySelectorAll('.jdhost .link').length, inPage: !!f.contentDocument.querySelector('#__jd_card .card') }`);
+  const apart = (c, b) => c.l >= b[0] + b[2] || c.r <= b[0] || c.t >= b[1] + b[3] || c.b <= b[1];
+  const inArea = c => c.l >= c.fl - 1 && c.r <= c.fr + 1 && c.t >= c.ft - 1 && c.b <= c.fb + 1;
+  run('t8', deckA, '--live');
+  await until(() => ev(`return d.querySelector('.slide.active')?.id === 's2' || d.querySelector('.slide.active')`), 10000);
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  const ob0 = await boxZ('.slide.active'), obLocal = await ev(`return JSON.stringify(d.querySelector('.slide.active').getBoundingClientRect())`);
+  for (let k = 0; k < 7; k++) await ctrlKey('-', 'Minus', 189);
+  const oz = await zoomNow(), ob1 = await boxZ('.slide.active');
+  check('zoom out: Ctrl - goes below 100 % and the deck\'s slide is drawn smaller', oz.z < 0.4 && Math.abs(ob1[2] / ob0[2] - oz.z) < 0.01 && !oz.clip, JSON.stringify([oz, ob0, ob1]));
+  check('zoom out: the deck keeps its layout (fitted to the same window)', (await ev(`return JSON.stringify(d.querySelector('.slide.active').getBoundingClientRect())`)) === obLocal);
+  check('zoom out: the drawn page leaves room for the card on its right', oz.ox + oz.W - (ob1[0] + ob1[2]) >= 340, JSON.stringify([oz, ob1]));
+  // a on the heading of the slide, zoomed out: the card is beside the slide, the field has the keyboard
+  await press('Escape');
+  { const [x, y, wd, ht] = await boxZ('.slide.active h1'); await mouse('mouseMoved', [x + 0.5 * wd, y + 0.5 * ht], { button: 'none', buttons: 0 }); }
+  await realKey('a');
+  check('zoom out: a puts the keyboard in the field of the card beside the page',
+    !!(await until(() => top(`return document.activeElement?.id === 'ed' && document.hasFocus() && !!document.activeElement.closest('.jdhost')`), 3000)));
+  let oc = await hostCard(), slideOut = await boxZ('.slide.active');
+  check('zoom out: the card is beside the slide, not over it, inside the window, with its link line',
+    !!oc && apart(oc, slideOut) && oc.l >= slideOut[0] + slideOut[2] && inArea(oc) && oc.links === 2 && !oc.inPage, JSON.stringify([oc, slideOut]));
+  check('zoom out: the card is at its usual size (not scaled with the page)', !!oc && Math.abs(oc.w - oc.ow) < 1 && oc.w >= 300, JSON.stringify(oc));
+  await shot('13-deck-zoomed-out-card.png');
+  await ev(`w.reached = 0; for (const t of ['mousedown', 'mouseup', 'click']) w.addEventListener(t, () => w.reached++); return 1`);
+  await clickAt([oc.l + 20, oc.t + 8]);
+  check('zoom out: a click in the card does not reach the page and keeps the field', await top(`return document.activeElement?.id === 'ed'`)
+    && (await ev(`return w.reached`)) === 0, String(await ev(`return w.reached`)));
+  await cmd('Input.insertText', { text: 'typed beside' });
+  await outEnter();
+  const ot = await until(() => stored(fileA).find(x => x.comment === 'typed beside'), 5000);
+  check('zoom out: typing in the card beside the page and Enter save the comment', ot?.kind === 'element' && /s2|s1|s3/.test(ot.anchor?.id || ''), JSON.stringify(ot));
+  check('zoom out: after Enter the page has the keyboard again', !!(await until(() => ev(`return d.hasFocus()`), 2000)));
+  // Esc cancels in the card beside the page
+  { const [x, y, wd, ht] = await boxZ('.slide.active .pt'); await mouse('mouseMoved', [x + 0.5 * wd, y + 0.5 * ht], { button: 'none', buttons: 0 }); }
+  await realKey('a');
+  await until(() => top(`return document.activeElement?.id === 'ed'`), 3000);
+  await cmd('Input.insertText', { text: 'not kept' });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await sleep(400);
+  check('zoom out: Esc in the card cancels the comment', !stored(fileA).some(x => x.comment === 'not kept') && !(await top(`return !!document.querySelector('.jdhost textarea')`)));
+  // the card follows the zoom: Ctrl+wheel over the free room beside the page zooms too
+  await clickAt(await rowAt(ot?.id));
+  const oz1 = await zoomNow();
+  await wheelAt([oz1.ox + oz1.W - 40, oz1.oy + oz1.H - 40], -120, 2);
+  const oz2 = await zoomNow();
+  check('zoom out: Ctrl+wheel beside the drawn page zooms it', oz2.z > oz1.z * 1.1 && oz2.z < 1, JSON.stringify([oz1, oz2]));
+  // just under 100 % there is no room beside the slide: the card is under its mark, as before
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await ctrlKey('0', 'Digit0', 48);
+  await ctrlKey('-', 'Minus', 189);
+  const markOut = await boxZ(`#__jd_hl [data-id="${ot?.id}"]`);
+  oc = await until(hostCard, 2000);
+  check('zoom out with no room beside the slide: the card is under its mark, inside the window', !!oc && !!markOut && oc.t >= markOut[1] + markOut[3] - 1 && inArea(oc) && oc.links === 0,
+    JSON.stringify([oc, markOut]));
+  await realKey('a');
+  check('zoom out, card under the mark: the field has the keyboard', !!(await until(() => top(`return document.activeElement?.id === 'ed' && !!document.activeElement.closest('.jdhost')`), 3000)));
+  await cmd('Input.insertText', { text: ' more' });
+  await outEnter();
+  check('zoom out, card under the mark: typing and Enter save', !!(await until(() => stored(fileA).find(x => x.id === ot?.id && /more/.test(JSON.stringify(x))), 5000)));
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await ctrlKey('0', 'Digit0', 48);
+  const ozz = await zoomNow();
+  check('zoom out: Ctrl 0 gives back 100 % and the card goes back into the page', ozz.z === 1 && !ozz.tf
+    && !(await top(`return !!document.querySelector('.jdhost .card')`)), JSON.stringify(ozz));
+  // a page with a narrow column at 100 %: the card stands in the empty room beside the column (here not
+  // in the middle: the window of the test is narrow)
+  const narrow = join(site, 'narrow.html'), fileN = join(site, 'narrow.live.comments.json');
+  writeFileSync(narrow, `<!doctype html><meta charset="utf-8"><title>narrow</title><body style="margin:0;background:#fafafa">
+<main style="max-width:240px;margin:0 0 0 40px;padding:10px;background:#fff;font:16px/1.5 sans-serif"><h1>Narrow</h1>
+<p id="np">A narrow column of text in the middle of the window, with empty room on both of its sides.</p><p>More words below it.</p></main>`);
+  utimesSync(narrow, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+  run('t8', narrow, '--live');
+  await until(() => ev(`return d.title === 'narrow' && !!d.getElementById('__jd_marks')`), 10000);
+  await top(`document.querySelector('iframe.on').contentWindow.focus(); return 1`);
+  await pointAt('#np');
+  await realKey('a');
+  check('narrow column: a puts the keyboard in the field', !!(await until(() => ev(`return d.activeElement?.id === 'ed' && d.hasFocus()`), 3000)));
+  const nCard = () => top(`const f = document.querySelector('iframe.on'), F = f.getBoundingClientRect(), d = f.contentDocument, c = d.querySelector('#__jd_card .card'),
+    m = d.querySelector('main').getBoundingClientRect(); if (!c) return null; const r = c.getBoundingClientRect();
+    return { l: F.left + r.left, t: F.top + r.top, r: F.left + r.right, b: F.top + r.bottom, main: [F.left + m.left, F.top + m.top, m.width, m.height],
+             fl: f.offsetLeft, ft: f.offsetTop, fr: f.offsetLeft + f.offsetWidth, fb: f.offsetTop + f.offsetHeight, links: d.querySelectorAll('#__jd_card .link').length }`);
+  const nc = await until(nCard, 2000);
+  check('narrow column: the card is beside the column, not over it, inside the window, with its link line',
+    !!nc && apart(nc, nc.main) && nc.l >= nc.main[0] + nc.main[2] && inArea(nc) && nc.links === 2, JSON.stringify(nc));
+  await shot('13b-narrow-column-card.png');
+  await cmd('Input.insertText', { text: 'beside the column' });
+  await outEnter();
+  check('narrow column: typing and Enter save the comment', !!(await until(() => stored(fileN).find(x => x.comment === 'beside the column'), 5000)));
+
   // 11. a picture: shown live on a page of its own, without --live; comments are areas and pins on it
   // a PNG of w x h pixels, two colours side by side (written with the Python of the system, no packages)
   const writePng = (file, w, h) => spawnSync('python3', ['-c', `import sys, struct, zlib

@@ -176,7 +176,7 @@
     <tr><td><kbd>a</kbd></td><td>comment on the selected text or on the element under the pointer; on a selected comment: reply</td></tr>
     <tr><td><kbd>r</kbd></td><td>draw an area and comment on it; click instead of drag: a pin at that point; <kbd>Esc</kbd> cancels</td></tr>
     <tr><td><kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd>, <kbd>Ctrl</kbd> wheel</td><td>a picture: zoom in, out, fit to the window; zoomed, the wheel scrolls and the middle button or <kbd>Space</kbd> with a drag pans</td></tr>
-    <tr><td><kbd>Ctrl</kbd> wheel, <kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></td><td>a page: zoom in around the pointer (or the middle), out, back to 100 %; a deck's slide grows too. Zoomed, the wheel scrolls the page and moves the view where the page does not scroll; the middle button or <kbd>Space</kbd> with a drag pans</td></tr>
+    <tr><td><kbd>Ctrl</kbd> wheel, <kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></td><td>a page: zoom in around the pointer (or the middle), out (down to 30 %, the card then stands beside the page), back to 100 %; a deck's slide follows. Zoomed in, the wheel scrolls the page and moves the view where the page does not scroll; the middle button or <kbd>Space</kbd> with a drag pans</td></tr>
     <tr><td><kbd>n</kbd> / <kbd>p</kbd></td><td>next / previous comment in the list; done ones are skipped unless <kbd>D</kbd> shows them</td></tr>
     <tr><td><kbd>x</kbd></td><td>mark the comment done; <kbd>x</kbd> again opens it</td></tr>
     <tr><td><kbd>za</kbd></td><td>open or close the row of the comment in the list; <kbd>zR</kbd> / <kbd>zM</kbd> open / close all rows</td></tr>
@@ -546,7 +546,8 @@ document.addEventListener('keydown', e => {
   else if (e.ctrlKey && !e.altKey && ['+', '=', '-', '0'].includes(e.key)) e.preventDefault();
 });
 addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
-window.addEventListener('focus', () => { if (frames[active]) frames[active].contentWindow.focus(); });
+// (not when the field of a comment card in this window took it: a live page zoomed out, live.js)
+window.addEventListener('focus', () => { if (frames[active] && !document.activeElement?.closest?.('.jdhost')) frames[active].contentWindow.focus(); });
 
 new EventSource('api/events').onmessage = e => sync(JSON.parse(e.data));
 </script>

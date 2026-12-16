@@ -873,6 +873,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 | `Esc` | unselect the comment |
 | `Ctrl` `Enter` | hand the comments and the answers over to the `just-doc --live --wait` that waits |
 | `q` `y` | stop just-doc and close its windows |
+| `T` | switch the window between the dark and the light theme, as in the viewers; the choice is kept for all tabs |
 | `?` | show or hide the list of these keys; `/` filters it |
 
 As in the PDF viewer, a bar at the bottom of the window shows the main keys;

@@ -59,6 +59,10 @@
             color: #9a9fa7; visibility: hidden; }
   .tab:hover .x, .tab.on .x { visibility: visible; }
   .tab .x:hover { background: #45484d; color: #fff; }
+  /* opened while you were writing (blue); a newer version waits until the comment is written (amber) */
+  .tab em, .grow em { flex: none; font-style: normal; font-size: 10px; font-weight: 600; line-height: 14px; padding: 0 6px;
+                      border-radius: 8px; color: #79a8ff; box-shadow: inset 0 0 0 1px #79a8ff; }
+  .tab em.stale { color: #ffb347; box-shadow: inset 0 0 0 1px #ffb347; }
   kbd { font: 10.5px/15px ui-monospace, monospace; background: #303236; color: #b4b8bf; border-radius: 3px; padding: 0 4px; }
   iframe { position: absolute; left: var(--left); top: var(--bar); width: calc(100% - var(--left)); height: calc(100% - var(--bar)); border: 0; visibility: hidden; }
   iframe.on { visibility: visible; }
@@ -224,10 +228,19 @@ window.tabWaiting = id => waits[id];
 const pending = {};  // document id -> whether a Ctrl+Enter in it was not taken by a --wait yet
 window.tabPending = id => pending[id];
 let opened = +(sessionStorage.getItem('opened') || -1);   // the last "open" request that was shown
+let known = [];      // the documents that this window has had in its last list of tabs
+try { known = JSON.parse(sessionStorage.getItem('known')) || []; } catch {}
+const fresh = {};    // document id -> it was opened while you were writing, and not shown yet
+const stale = {};    // document id -> its file was changed; the new version waits until the comment is written
+window.tabStale = (id, on) => { if (!!stale[id] !== on) { stale[id] = on; draw(); } };
+const given = {};    // document id -> the new version of a PDF that its viewer has read: {data, file}
+window.giveFile = (id, data, file) => { given[id] = { data: new Uint8Array(data), file }; };
+window.takeFile = id => { const g = given[id]; delete given[id]; return g; };
 
 function show(id) {
   if (!frames[id]) return;
   active = id;
+  delete fresh[id];
   const t = tabs.find(t => t.id === id);
   if (t) lastTab[groupOf(t)] = id;
   sessionStorage.setItem('tab', id);
@@ -235,6 +248,20 @@ function show(id) {
   frames[id].contentWindow.focus();
   draw();
   LIVE.draw();
+  LIVE.focusField(id);
+}
+
+// a frame that went to another site: nothing in it can be read
+const away = f => !f.contentDocument;
+const isField = e => !!e && (e.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName));
+
+// whether the author is writing in this window: a comment, or a text field of a live page
+function typing() {
+  if (!document.hasFocus()) return false;
+  if (LIVE.writing(active)) return true;
+  let e = document.activeElement;
+  while (e?.tagName === 'IFRAME') e = e.contentDocument?.activeElement;
+  return isField(e) && !/^(checkbox|radio|button|submit|reset|range|color|file)$/.test(e.type) && e.tagName !== 'SELECT';
 }
 
 // the viewers report their new replies; the sum goes into the title, where the task bar shows it
@@ -299,6 +326,7 @@ function groupRow(g, cur) {
   const b = newsOf(mine);
   row.append(el('span', 'sp'));
   if (b) row.append(b);
+  if (mine.some(t => fresh[t.id])) row.append(el('em', '', 'new'));
   const lit = light(mine);
   if (lit) row.append(lit);
   row.append(el('span', 'n', mine.length));
@@ -334,6 +362,12 @@ function draw() {
     const ext = /\.([A-Za-z0-9]{1,5})$/.exec(t.path || t.name)?.[1] || '';
     if (ext) tab.append(el('i', t.live ? '' : 'doc', ext.toLowerCase() === 'markdown' ? 'md' : ext));
     tab.append(el('span', 'nm', ext ? t.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : t.name));
+    if (fresh[t.id]) tab.append(el('em', '', 'new'));
+    if (stale[t.id]) {
+      const s = el('em', 'stale', 'newer version');
+      s.title = 'the file was changed; the new version shows when the comment you are writing is closed';
+      tab.append(s);
+    }
     const lit = light([t]);
     if (lit) tab.append(lit);
     const b = newsOf([t]);
@@ -389,37 +423,33 @@ function sync(msg) {
     // a page of another machine comes through the server here (t.src, /remote/)
     f.src = t.src || (t.live ? `live/${t.id}/${encodeURIComponent(t.name)}` : 'view?d=' + t.id);
     f.onload = () => {
-      if (t.live) livePage(f, t);
-      if (active === t.id) f.contentWindow.focus();
+      if (t.live && !away(f)) livePage(f, t);
+      // the keyboard stays in a field of this window: the card of a page that is zoomed out, the filter of the help
+      if (active === t.id && !isField(document.activeElement)) f.contentWindow.focus();
     };
     document.body.appendChild(f);
   }
-  // comments that were changed from outside (a reply): the viewer reads them again
-  for (const t of tabs) {
-    if (t.id in revs && revs[t.id] !== t.rev) t.live ? LIVE.refresh(t.id) : frames[t.id].contentWindow.reloadAnnots?.();
-    revs[t.id] = t.rev;
-    // the file itself was changed: load the document again
-    if (t.id in files && files[t.id] !== t.file) {
-      const w = frames[t.id].contentWindow;
-      // a live page keeps its scroll position
-      if (t.live) frames[t.id].dataset.scroll = JSON.stringify([w.scrollX, w.scrollY]);
-      w.location.reload();
-    }
-    files[t.id] = t.file;
-    if (t.live) continue;
-    if (waits[t.id] !== t.waiting || pending[t.id] !== t.pending) {
-      waits[t.id] = t.waiting;
-      pending[t.id] = t.pending;
-      frames[t.id].contentWindow.showNews?.();
-    }
-  }
+  // one tab that fails must not stop the others
+  for (const t of tabs) try { syncTab(t); } catch (err) { console.error('the tab ' + t.name, err); }
   for (const id in frames) if (!tabs.some(t => t.id === id)) { frames[id].remove(); delete frames[id]; LIVE.forget(id); }
   if (!tabs.length) { draw(); return; }
+  // a document was opened by a command. A just-doc that was restarted may count from a lower number: only a
+  // higher one, or a document that this window did not have, is a new request.
+  const added = tabs.filter(t => !known.includes(t.id)), asked = msg.opened > opened || added.some(t => t.id === msg.focus);
   if (msg.opened !== opened) {
     opened = msg.opened;
     sessionStorage.setItem('opened', opened);
-    show(msg.focus);
+    if (asked && frames[msg.focus]) {
+      if (msg.focus !== active && frames[active] && typing()) {
+        // you are writing: the tab waits
+        fresh[msg.focus] = true;
+        for (const t of added) if (t.id !== active) fresh[t.id] = true;
+        toast(`${tabs.find(t => t.id === msg.focus).name} was opened in another tab`);
+      } else show(msg.focus);
+    }
   }
+  known = tabs.map(t => t.id);
+  sessionStorage.setItem('known', JSON.stringify(known));
   if (frames[active]) draw();
   else {
     // the tab that was shown is closed (or the window was reloaded), or the document that was
@@ -432,12 +462,46 @@ function sync(msg) {
   }
 }
 
+// what changed in one tab
+function syncTab(t) {
+  const f = frames[t.id], rev = t.id in revs && revs[t.id] !== t.rev, file = t.id in files && files[t.id] !== t.file;
+  const waiting = !t.live && (waits[t.id] !== t.waiting || pending[t.id] !== t.pending);
+  revs[t.id] = t.rev;
+  files[t.id] = t.file;
+  if (!t.live) { waits[t.id] = t.waiting; pending[t.id] = t.pending; }
+  // the file itself was changed: load the document again
+  if (file) newVersion(t);
+  if (t.live) { if (rev) LIVE.refresh(t.id); return; }
+  if (away(f)) return;
+  // comments that were changed from outside (a reply): the viewer reads them again
+  if (rev) f.contentWindow.reloadAnnots?.();
+  if (waiting) f.contentWindow.showNews?.();
+}
+
+// the file of a document was changed: show the new version, or wait until the open comment is written
+function newVersion(t) {
+  const f = frames[t.id], w = f.contentWindow;
+  if (away(f)) { f.src = f.src; return; }
+  // a PDF viewer looks at the new version first, and keeps the one it shows when that is broken
+  if (!t.live) { if (w.newFile) w.newFile(); else w.location.reload(); return; }
+  tabStale(t.id, LIVE.writing(t.id));
+  if (stale[t.id]) return;
+  // a live page keeps its scroll position and what you filled in
+  f.dataset.scroll = JSON.stringify([w.scrollX, w.scrollY]);
+  holdFields(f, t);
+  w.location.reload();
+}
+// no comment is being written on a live page: the version that waited is shown now
+window.tabFree = id => {
+  if (stale[id]) setTimeout(() => { const t = tabs.find(t => t.id === id); if (t && stale[id]) newVersion(t); });
+};
+
 let build = null, outdated = false;
 
 // whether a reload would lose something: text being typed (a comment, a reply, a search), or fields
 // of a live page that were changed (answers not handed over yet)
 function unsaved() {
-  const editing = d => { const a = d?.activeElement; return !!a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+  const editing = d => isField(d?.activeElement);
   if (editing(document) || document.getElementById('ed')) return true;
   for (const t of tabs) {
     let d;
@@ -496,6 +560,76 @@ function answers(d) {
   return out;
 }
 
+// ---- the fields of a live page that you changed and did not hand over yet ----
+// They are kept in sessionStorage, by name (or by id without one), and filled in again when the page or the
+// window is loaded again. Only those: the others show what the page says now.
+
+const FIELDS = 'input:not([type=password], [type=file], [type=hidden], [type=button], [type=submit], [type=reset], [type=image]), textarea, select';
+const keptFields = id => { try { return JSON.parse(sessionStorage.getItem('fields:' + id)) || {}; } catch { return {}; } };
+function keepFields(id, kept) {
+  try { if (Object.keys(kept).length) sessionStorage.setItem('fields:' + id, JSON.stringify(kept)); else sessionStorage.removeItem('fields:' + id); } catch {}
+}
+// what a field is kept under: the radios of a name are one field, each checkbox is its own by its value
+function fieldKey(el) {
+  const name = el.name ? el.name : el.id ? '#' + el.id : '';
+  if (!name || !el.matches(FIELDS)) return '';
+  if (el.type === 'radio' || el.type === 'checkbox') return `${el.type} ${name}` + (el.type === 'checkbox' ? ' ' + el.value : '');
+  const same = el.name ? [...el.ownerDocument.getElementsByName(el.name)].filter(x => x.matches(FIELDS) && !/^(radio|checkbox)$/.test(x.type)) : [el];
+  return `${same.indexOf(el)} ${name}`;
+}
+const several = el => el.tagName === 'SELECT' && el.multiple;
+const fieldValue = el => el.type === 'checkbox' ? el.checked : several(el) ? [...el.selectedOptions].map(o => o.value) : el.value;
+
+function noteField(id, el) {
+  if (!el?.matches?.(FIELDS) || el.closest('#__jd_marks')) return;
+  const key = fieldKey(el), kept = keptFields(id);
+  if (!key || (el.type === 'radio' && !el.checked)) return;
+  kept[key] = fieldValue(el);
+  keepFields(id, kept);
+}
+
+function fillFields(id, d) {
+  const kept = keptFields(id);
+  for (const el of d.querySelectorAll(FIELDS)) {
+    const v = kept[fieldKey(el)];
+    if (v === undefined || (el.type === 'radio' ? el.checked || el.value !== v : JSON.stringify(fieldValue(el)) === JSON.stringify(v))) continue;
+    if (el.type === 'radio') el.checked = true;
+    else if (el.type === 'checkbox') el.checked = v;
+    else if (several(el)) for (const o of el.options) o.selected = v.includes(o.value);
+    else el.value = v;
+    // the scripts of the page follow it, as when you change it
+    for (const type of ['input', 'change']) el.dispatchEvent(new d.defaultView.Event(type, { bubbles: true }));
+  }
+}
+
+// they were handed over: what you changed since stays kept
+window.fieldsHanded = (id, sent) => {
+  const kept = keptFields(id);
+  // a field without a name is not handed over
+  for (const k in sent) if (!/^\S+ #/.test(k) && JSON.stringify(kept[k]) === JSON.stringify(sent[k])) delete kept[k];
+  keepFields(id, kept);
+};
+window.fieldsOf = keptFields;
+
+// before the page is loaded again: the field that has the keyboard, and its caret
+function holdFields(f, t) {
+  const d = f.contentDocument, el = d.activeElement;
+  // the browser would fill in every field as it was, also the ones that you did not change
+  for (const x of d.querySelectorAll(FIELDS)) x.autocomplete = 'off';
+  if (document.activeElement !== f || !isField(el) || !fieldKey(el)) return;
+  let caret = null;
+  try { caret = [el.selectionStart, el.selectionEnd]; } catch {}
+  f.heldField = { key: fieldKey(el), caret };
+}
+
+function focusHeld(f, t) {
+  const held = f.heldField, el = held && [...f.contentDocument.querySelectorAll(FIELDS)].find(x => fieldKey(x) === held.key && (x.type !== 'radio' || x.checked));
+  delete f.heldField;
+  if (!el || active !== t.id || LIVE.writing(t.id)) return;
+  el.focus({ preventScroll: true });
+  try { el.setSelectionRange(...held.caret); } catch {}
+}
+
 // A live page has the keyboard for itself, except for Ctrl+Enter (hand over the comments and
 // answers), the comment keys outside a text field (live.js), Alt+arrows, Alt+s, Ctrl+w, and
 // H / L outside a text field; those change or close the tab as in a viewer. A form in it is not
@@ -504,6 +638,20 @@ function livePage(f, t) {
   const w = f.contentWindow;
   if (f.dataset.scroll) { w.scrollTo(...JSON.parse(f.dataset.scroll)); delete f.dataset.scroll; }
   w.addEventListener('submit', e => e.preventDefault(), true);
+  // a change by a script counts only when it follows something you did (a slider made of other elements)
+  for (const type of ['input', 'change'])
+    w.addEventListener(type, e => { if (e.isTrusted || w.navigator.userActivation?.isActive) noteField(t.id, e.target); }, true);
+  // a link to another site opens in the browser: in the frame it would take the place of the page
+  w.addEventListener('click', e => {
+    const a = e.target.closest?.('a[href]');
+    let to;
+    try { to = new URL(a.getAttribute('href'), a.baseURI); } catch { return; }
+    if (e.defaultPrevented || !/^https?:$/.test(to.protocol) || to.origin === location.origin) return;
+    e.preventDefault();
+    w.open(to.href, '_blank', 'noopener');
+  });
+  fillFields(t.id, w.document);
+  focusHeld(f, t);
   w.addEventListener('keydown', e => {
     if (LIVE.key(e, t.id)) { e.preventDefault(); e.stopPropagation(); return; }
     const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');

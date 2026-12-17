@@ -343,9 +343,13 @@ const loaded = async error => {
     return (await r.json()).error || error;
   } catch { return error; }
 };
+// The file was changed. Until a version is shown the viewer just loads itself again; then see newFile below
+window.newFile = () => location.reload();
+// the new version, read and looked at by this viewer before it loaded itself again
+const given = !AT && window.parent !== window && window.parent.takeFile?.(DOC);
 let pdf;
 try {
-  pdf = await pdfjsLib.getDocument(AT ? api('/api/before') + (DOC ? '&' : '?') + 'k=round&n=' + (AT + 1) : api('/doc')).promise;
+  pdf = await pdfjsLib.getDocument(given ? { data: new Uint8Array(given.data) } : AT ? api('/api/before') + (DOC ? '&' : '?') + 'k=round&n=' + (AT + 1) : api('/doc')).promise;
 } catch (err) {
   // the server's own message (pandoc's, a file that is gone) says more than PDF.js
   const why = await loaded(String(err?.message || err));
@@ -364,6 +368,7 @@ const base = (await pdf.getPage(1)).getViewport({ scale: 1 });
 $('pcount').textContent = pdf.numPages;
 let info = {};
 try { info = await (await fetch(api('/api/info'))).json(); document.title = info.name + ' – just-doc'; } catch {}
+if (given) info.file = given.file;
 
 for (let i = 1; i <= pdf.numPages; i++) {
   const pg = document.createElement('div');
@@ -568,8 +573,49 @@ window.unsaved = () => !!comments?.unsaved;
 // what does not work goes before what did
 function status(text) {
   $('status').className = comments?.problem ? 'err' : '';
-  $('status').textContent = comments?.problem || text;
+  $('status').textContent = comments?.problem || newer || text;
 }
+
+// The file was changed: the new version is read and looked at first, and takes the place of the one shown
+// only when it can be shown and no comment is being written. A broken or half written one is tried again.
+let newer = '';   // why a newer version is not shown yet
+let newerTimer = 0, newerTries = 0, newerTurn = 0;
+function setNewer(why, waits = false) {
+  newer = why;
+  status('ready');
+  window.parent.tabStale?.(DOC, waits);
+}
+const waitToShow = () => setNewer('a newer version shows when the comment is closed', true);
+if (!AT) window.newFile = async () => {
+  clearTimeout(newerTimer);
+  if (state.editing) { waitToShow(); return; }
+  const turn = ++newerTurn;
+  let data, file;
+  try {
+    file = (await (await fetch(api('/api/info'))).json()).file;
+    const r = await fetch(api('/doc'));
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
+    data = new Uint8Array(await r.arrayBuffer());
+    const next = await pdfjsLib.getDocument({ data: data.slice() }).promise;
+    await next.getPage(1);
+    next.destroy();
+  } catch (err) {
+    if (turn !== newerTurn) return;
+    // the assistant hears of it as when the document is opened
+    const why = await loaded(String(err?.message || err));
+    if (turn !== newerTurn) return;
+    setNewer('the newer version cannot be shown yet');
+    $('status').title = why;
+    newerTimer = setTimeout(window.newFile, Math.min(30000, 2000 * 2 ** newerTries++));
+    return;
+  }
+  await comments.settled();
+  if (turn !== newerTurn) return;
+  if (state.editing) { waitToShow(); return; }
+  window.parent.tabStale?.(DOC, false);
+  window.parent.giveFile?.(DOC, data, file);
+  location.reload();
+};
 
 function toast(msg, err = false) {
   const t = $('toast');
@@ -1290,7 +1336,7 @@ const CARD_MARGIN = 300;
 // the reply, your comment and the changes near it; a, A and E add the field at its bottom.
 function showCard() {
   // the field is taken out of the old card first, or it goes with it
-  const field = $('editor'), had = document.activeElement === $('etext');
+  const field = $('editor'), had = document.activeElement === $('etext') && document.hasFocus();
   state.drawing = true;
   document.body.append(field);
   document.querySelector('.pg .card')?.remove();
@@ -1414,7 +1460,7 @@ function addFromChange() {
 // gb: the page at the cursor as it was in the version that the marks compare with; again: as it is now
 async function showOld(on) {
   for (const el of document.querySelectorAll('.pg canvas.old, .pg .oldtag')) { el.width = 0; el.remove(); }
-  const was = state.oldShown;
+  const was = state.oldShown, turn = showOld.turn = (showOld.turn || 0) + 1;
   state.oldShown = false;
   const c = state.changes;
   if (was && c) showChangeInfo();
@@ -1432,7 +1478,7 @@ async function showOld(on) {
   tag.className = 'oldtag';
   tag.textContent = `as it was at ${SINCE[c.kind]} · its p. ${q} · gb: back to now`;
   await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
-  if (state.oldShown !== p) return;
+  if (turn !== showOld.turn) return;
   // a white page under it, in case the old page is smaller
   canvas.style.background = '#fff';
   pgs[p].append(canvas, tag);
@@ -1740,6 +1786,8 @@ function openEditor(id, fresh = false, reply = false, redo = null) {
   const a = state.annots.find(x => x.id === id);
   if (!a) return;
   if (state.editing) closeEditor(true);
+  // the page as it was (gb) covers the card
+  if (state.oldShown) showOld(false);
   state.editing = id;
   state.fresh = fresh;
   state.replying = reply;
@@ -1788,6 +1836,7 @@ function closeEditor(commit) {
   }
   $('etext').blur();
   showCard();
+  if (newer) setTimeout(() => { if (!state.editing) window.newFile(); });
 }
 
 $('etext').addEventListener('keydown', e => {
@@ -1795,6 +1844,8 @@ $('etext').addEventListener('keydown', e => {
   else if (e.key === 'Escape') { e.preventDefault(); closeEditor(false); }
 });
 // a click elsewhere in the page saves and closes the box; going to another window does not
+// the card was built again while another window or tab had the keyboard
+addEventListener('focus', () => { if (state.editing) $('etext').focus(); });
 $('etext').addEventListener('blur', () => { if (document.hasFocus() && !state.drawing) closeEditor(true); });
 
 // the comments were changed from outside (a reply came in): read them again

@@ -10,7 +10,9 @@ That comments are never lost: the server merges the changes of a window into the
 file (replies and done marks from outside, the same request twice, a damaged
 file); with failing requests the window keeps its list, says that it is not
 saved yet, does not hand over, and saves later, also after a reload; a double
-press of Ctrl+Enter hands over once.
+press of Ctrl+Enter hands over once. That nothing disturbs typing: a new version of
+the file and a document opened by a command wait while a comment is written, a
+broken new version leaves the old one shown, and `a` leaves the page as it was (`gb`).
 
 Needs Node 22 or newer, `uv`, `pandoc` and Chromium or Chrome. It uses a temp
 folder, its own cache, port 8961 and debugging port 9361 (`SMOKE_PORT`,
@@ -46,7 +48,11 @@ above it in its box; comments on a picture stay on it when a picture is put befo
 drawn again, and are detached when an older picture takes its place. A PDF of the "other machine" is shown here, its
 comments are saved there and Ctrl+Enter ends its `--wait`. Comments on a live page are
 not lost either: the same checks with failing requests as in `smoke.mjs`, an older
-server that answers without the list, and `a` while another field is open. A picture that cannot be
+server that answers without the list, and `a` while another field is open. Nor is typing disturbed: besides
+the checks of `smoke.mjs`, the fields filled in stay after a new version and a
+reload of the window, a card that is built again keeps its text, caret and the
+keyboard, a restarted just-doc does not change the tab, a link to another site
+opens outside the page, and a frame that went there does not stop the other tabs. A picture that cannot be
 decoded and a live page whose file is gone give their error in the tab, to the
 command and to `--wait` (status 1); the error goes when the file is back.
 For `--hc-machine` it starts a second just-doc on port 8963 as the "other

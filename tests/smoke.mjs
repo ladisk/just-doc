@@ -312,6 +312,54 @@ try {
   check('localStorage is cleared once it is saved', !!(await until(() => ev(`return !Object.keys(w.localStorage).some(k => k.startsWith('unsaved:'))`), 5000)));
   await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
 
+  // ---- nothing disturbs typing ----
+  {
+    const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
+    const source = readFileSync(doc, 'utf8');
+    const editing = () => ev(`return d.activeElement?.id === 'etext' && d.getElementById('etext').offsetParent !== null`);
+    const edit = async () => { await key('Escape'); await key('Escape'); await key('n'); await sleep(200); await key('a'); return until(editing, 3000); };
+    await ev(`w.stay = 1; return 1`);
+    await edit();
+    await ev(`const t = d.getElementById('etext'); t.value = 'while the file changes'; t.setSelectionRange(5, 9); return 1`);
+    writeFileSync(doc, source + '\n\nA new paragraph at the end.\n');
+    check('typing: the file changes while a comment is written: the window says that a newer version waits',
+      !!(await until(async () => /^a newer version/.test(await statusText()), 10000)), await statusText());
+    await shot('newer-waits-pdf.png');
+    // another document is opened by a command
+    const second = join(tmp, 'second.md');
+    writeFileSync(second, '# Second\n\nAnother document.\n');
+    spawnSync('uv', ['run', '--project', repo, 'just-doc', second, '--port', String(SP), '--no-window'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+    check('typing: a document opened meanwhile does not take the window: its tab is marked new, a message names it',
+      !!(await until(() => top(`return document.querySelector('.tab[data-name="second.md"] em')?.textContent === 'new' && /second\\.md/.test(document.getElementById('toast').textContent)`), 8000))
+      && await top(`return document.querySelector('.tab.on').dataset.name`) === 'report.md', await top(`return document.getElementById('tabs').textContent`));
+    check('typing: the tab says that a newer version waits', (await top(`return document.querySelector('.tab.on em.stale')?.textContent`)) === 'newer version');
+    await shot('new-tab-marked-pdf.png');
+    await sleep(700);
+    check('typing: the field, its text and the caret stay', await editing() && await ev(`const t = d.getElementById('etext'); return w.stay === 1 && t.value === 'while the file changes' && t.selectionStart === 5 && t.selectionEnd === 9`));
+    await key('Enter', {}, "d.getElementById('etext')");
+    check('typing: the new version shows once the comment is closed, which is saved',
+      !!(await until(() => ev(`return !w.stay && w.__ready === true && /A new paragraph at the end/.test(d.getElementById('pages').textContent)`), 20000))
+      && (await annots()).some(a => (a.replies || []).some(r => r.text === 'while the file changes')) && !(await top(`return !!document.querySelector('.tab em.stale')`)));
+
+    // gb: the page as it was covers the card; a leaves it
+    await key('Escape'); await key('n'); await sleep(300); await key('g'); await key('b');
+    const old = await until(() => ev(`return !!d.querySelector('.pg canvas.old')`), 10000);
+    await key('a'); await until(editing, 3000);
+    check('typing: a on the page as it was (gb) goes back to now, and the field has the keyboard', !!old && await editing() && await ev(`return !d.querySelector('.pg canvas.old') && !!d.querySelector('.pg .card #etext')`));
+    await key('Escape', {}, "d.getElementById('etext')");
+
+    // another tab: what is in the field is saved, and the hidden tab does not take the keyboard
+    await edit();
+    await ev(`d.getElementById('etext').value = 'before the other tab'; return 1`);
+    await top(`show(tabs.find(t => t.name === 'second.md').id); return 1`); await sleep(300);
+    check('typing: the mark goes when the tab is shown', (await top(`return !document.querySelector('.tab em')`)) === true);
+    await ev(`w.dispatchEvent(new w.Event('resize')); return 1`); await sleep(300);
+    const other = await top(`return tabs.find(t => t.id === active).name + ' ' + (document.activeElement === frames[active])`);
+    check('typing: a tab that is not shown does not take the keyboard, and its comment is saved',
+      other === 'second.md true' && !!(await until(async () => (await annots()).some(a => (a.replies || []).some(r => r.text === 'before the other tab')), 5000)), other);
+    await top(`show(tabs.find(t => t.name === 'report.md').id); return 1`);
+  }
+
   // a file just-doc cannot show is refused; a PDF the window cannot show is not a silent success
   const runf = (file, ...a) => spawnSync('uv', ['run', '--project', repo, 'just-doc', file, ...a, '--port', String(SP), '--no-window'],
     { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
@@ -337,6 +385,20 @@ try {
   spawnSync('uv', ['run', '--project', repo, 'python', '-c', `from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(200, 200); w.write(${JSON.stringify(bad)})`], { cwd: repo });
   check('the fixed file is shown, the error gone', !!(await until(async () =>
     (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'broken.pdf')?.load === '', 15000)));
+  // a broken new version of a PDF that is shown: the old one stays
+  {
+    const inBad = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{const w = document.querySelector('iframe[src*="${badTab.id}"]').contentWindow, d = w.document; ${e}})()`, returnByValue: true })).result?.value;
+    const good = readFileSync(bad), load = async () => (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === 'broken.pdf')?.load;
+    await until(() => inBad(`return w.__ready && d.querySelectorAll('.pg').length === 1`), 10000);
+    await inBad(`w.stay = 1; return 1`);
+    writeFileSync(bad, good.subarray(0, 60));
+    check('a broken new version: the one shown stays, the window says so',
+      !!(await until(() => inBad(`return /cannot be shown yet/.test(d.getElementById('status').textContent)`), 10000)) && await inBad(`return w.stay === 1 && d.querySelectorAll('.pg').length === 1 && !d.getElementById('loaderror')`));
+    check('the assistant still hears of the error', !!(await until(load, 5000)), await load());
+    await shot('broken-version.png');
+    writeFileSync(bad, good);
+    check('the version after it is shown, the error gone', !!(await until(async () => await inBad(`return !w.stay && w.__ready === true && d.querySelectorAll('.pg').length === 1`) && (await load()) === '', 20000)), await load());
+  }
   check('no uncaught exceptions during the run', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

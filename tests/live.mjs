@@ -1515,6 +1515,129 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('safe: nothing else is lost', stored(fileS).length === 4 && comment('first field').replies.length === 2, JSON.stringify(stored(fileS)));
   }
 
+  // ---- nothing disturbs typing ----
+  {
+    const docT = join(site, 'typing.html'), fileT = join(site, 'typing.live.comments.json'), docU = join(site, 'other.html');
+    let version = 0;
+    const write = (note = 'default') => { writeFileSync(docT, `<!doctype html><meta charset="utf-8"><title>typing ${++version}</title><p id="p1">First paragraph of the page.</p><p id="p2">Second paragraph of the page.</p>
+<input name="note" value="note"><input name="free" value="${note}"><input type="password" name="pw"><input id="noname"><textarea name="long"></textarea>
+<select name="sel"><option>one</option><option>two</option></select><label><input type="radio" name="pick" value="A">A</label><label><input type="radio" name="pick" value="B">B</label>
+<input type="checkbox" name="box"><a id="out" href="http://localhost:${SP}/x.html">another site</a><div style="height:2000px"></div>`); };
+    const shows = n => until(() => ev(`return d.title === 'typing ${n}' && !!d.getElementById('__jd_marks')`), 15000);
+    const field = () => ev(`const t = d.getElementById('ed'); return t && [t.value, d.activeElement === t && d.hasFocus(), t.selectionStart, t.selectionEnd].join()`);
+    const pill = cls => top(`return document.querySelector('.tab em${cls}')?.textContent || ''`);
+    const active = () => top(`return tabs.find(t => t.id === active).name`);
+    const real = async (q, text) => { const p = await ev(`const r = d.querySelector(${JSON.stringify(q)}).getBoundingClientRect(), F = f.getBoundingClientRect(); return [F.left + r.left + r.width / 2, F.top + r.top + r.height / 2]`);
+      for (const type of ['mousePressed', 'mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, x: p[0], y: p[1], button: 'left', clickCount: 1 });
+      if (text) await cmd('Input.insertText', { text }); };
+    write(); utimesSync(docT, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    writeFileSync(docU, '<!doctype html><title>other</title><p>other</p>'); utimesSync(docU, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    run('t17', docT, '--live');
+    check('typing: the page runs', !!(await shows(1)));
+
+    // the file changes while a comment is written
+    await select('p1', 0, 5); await press('a'); await until(async () => /true/.test(await field()), 3000);
+    await cmd('Input.insertText', { text: 'written while' });
+    write();
+    check('typing: a newer version waits while a comment is written, the tab says so', !!(await until(async () => (await pill('.stale')) === 'newer version', 10000)));
+    await shot('18-newer-waits.png');
+    run('t17', docU, '--live');
+    check('typing: a page opened meanwhile does not take the window, its tab is marked new, a message names it',
+      !!(await until(async () => (await pill(':not(.stale)')) === 'new', 8000)) && (await active()) === 'typing.html' && /other\.html/.test(await top(`return document.getElementById('toast').textContent`)), await active());
+    await shot('19-new-tab-marked.png');
+    await sleep(500);
+    check('typing: page and field are as they were', (await ev(`return d.title`)) === 'typing 1' && /^written while,true/.test(await field()), await field());
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    check('typing: the new version shows once the comment is closed, which is saved', !!(await shows(2)) && !!(await until(() => stored(fileT)[0]?.comment === 'written while', 5000)) && !(await pill('.stale')));
+
+    // a reply comes in for the comment whose field is open: the card is built again
+    run('t17', docT, '--live', '--reply', '1', 'first answer', '--from', 'bot');
+    await until(() => top(`return /first answer/.test(document.getElementById('list').textContent)`), 8000);
+    await top(`const st = document.querySelector('#list .it'); st.click(); return 1`); await press('a'); await until(async () => /true/.test(await field()), 3000);
+    await cmd('Input.insertText', { text: 'abcdef' });
+    await sleep(400);
+    await ev(`d.getElementById('ed').setSelectionRange(2, 4); return 1`);
+    run('t17', docT, '--live', '--reply', '1', 'second answer', '--from', 'bot');
+    await until(() => ev(`return /second answer/.test(d.querySelector('#__jd_card').textContent)`), 8000);
+    check('typing: a card built again keeps text, caret and keyboard', (await field()) === 'abcdef,true,2,4', await field());
+    // the tab is not shown: its card does not take the keyboard, and has it again when it is shown
+    await top(`show(tabs.find(t => t.name === 'other.html').id); return 1`); await sleep(400);
+    run('t17', docT, '--live', '--reply', '1', 'third answer', '--from', 'bot');
+    await sleep(900);
+    const where = await top(`return [document.activeElement === frames[active], frames[active].contentDocument.title].join()`);
+    await top(`show(tabs.find(t => t.name === 'typing.html').id); return 1`);
+    check('typing: the card of a tab that is not shown does not take the keyboard', where === 'true,other', where);
+    check('typing: its field has it when the tab is shown again', !!(await until(async () => /^abcdef,true/.test(await field()), 3000)), await field());
+    // zoomed out, the card is in the window; the page loads itself again
+    await ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: '-', ctrlKey: true, bubbles: true })); return 1`);
+    const hosted = () => top(`const t = document.querySelector('.jdhost #ed'); return !!t && document.activeElement === t && t.value`);
+    const inHost = await until(hosted, 3000);
+    await ev(`w.gone = 1; w.location.reload(); return 1`);
+    await until(() => ev(`return !w.gone && !!d.getElementById('__jd_marks')`), 8000); await sleep(400);
+    check('typing: a page that loads again does not take the keyboard from the card beside it', inHost === 'abcdef' && (await hosted()) === 'abcdef', `${inHost} ${await hosted()}`);
+    await top(`document.querySelector('.jdhost #ed').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1`);
+    await ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: '0', ctrlKey: true, bubbles: true })); return 1`);
+
+    // a just-doc that was started again counts the opened documents from the start
+    await top(`sync({ tabs, groups, opened: 1, focus: tabs.find(t => t.name === 'other.html').id }); return 1`);
+    check('typing: the connection to a restarted just-doc does not change the tab', (await active()) === 'typing.html');
+
+    await press('Escape');   // the card covers the fields
+    await until(() => ev(`return !d.querySelector('#__jd_card .card')`), 3000);
+    // what was filled in outlasts a new version and a reload of the window
+    await real('[name=note]', '!'); await real('[name=pw]', 'secret'); await real('#noname', 'unnamed'); await real('[name=pick][value=B]'); await real('[name=box]');
+    await ev(`const s = d.querySelector('[name=sel]'); s.value = 'two'; s.dispatchEvent(new w.Event('change', { bubbles: true })); return 1`);
+    await real('[name=long]', 'long text'); await ev(`d.activeElement.setSelectionRange(4, 4); return 1`);
+    const form = () => ev(`const v = n => d.querySelector('[name=' + n + ']').value; return [v('note'), v('free'), v('pw'), d.getElementById('noname').value, v('long'), v('sel'), d.querySelector('[name=pick]:checked')?.value, d.querySelector('[name=box]').checked].join('|')`);
+    const filled = await form();
+    write('new default');
+    await shows(3);
+    const note = (await form()).split('|')[0];
+    check('typing: the changed fields stay after a new version, the others have its values, no password', note.length === 5 && (await form()) === `${note}|new default||unnamed|long text|two|B|true`, filled + ' -> ' + await form());
+    check('typing: the field that was written in has the keyboard and its caret', (await ev(`const a = d.activeElement; return [a.name, a.selectionStart, d.hasFocus()].join()`)) === 'long,4,true');
+    check('typing: a password is not stored', !(await top(`return JSON.stringify({ ...sessionStorage, ...localStorage })`)).includes('secret'));
+    await cmd('Page.reload'); await shows(3);
+    check('typing: they stay after a reload of the window too', !!(await until(async () => (await form()) === `${note}|new default||unnamed|long text|two|B|true`, 5000)), await form());
+    // opened by a command while a text field is written in
+    await real('[name=long]'); const docV = join(site, 'third.html'); writeFileSync(docV, '<!doctype html><title>third</title><p>third</p>');
+    run('t17', docV, '--live'); await until(async () => (await pill('')) === 'new', 8000);
+    check('typing: a page opened while a field of the page is written in does not take the window', (await active()) === 'typing.html' && (await pill('')) === 'new', await active());
+    await ev(`d.activeElement.blur(); return 1`);
+    run('t17', docU, '--live');
+    check('typing: else the opened page is shown, as before', !!(await until(async () => (await active()) === 'other.html', 8000)), await active());
+    await top(`show(tabs.find(t => t.name === 'typing.html').id); return 1`);
+
+    // handed over: the next version shows its own values
+    await ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })); return 1`);
+    await until(() => top(`return /^Handed over/.test(document.getElementById('toast').textContent)`), 5000);
+    write('after'); await shows(4);
+    check('typing: after a hand-over the next version shows its own values', (await form()) === 'note|after||unnamed||one||false', await form());
+
+    // a without a move of the mouse after the page was loaded again
+    const p2 = await ev(`const r = d.getElementById('p2').getBoundingClientRect(), F = f.getBoundingClientRect(); return [F.left + r.left + 20, F.top + r.top + r.height / 2]`);
+    await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p2[0], y: p2[1] });
+    write('again'); await shows(5);
+    await press('Escape'); await press('a');
+    check('typing: a works after a new version without moving the mouse', !!(await until(async () => /true/.test(await field()), 3000)));
+    await ev(`d.getElementById('ed').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1`);
+
+    // gb twice at once
+    await press('g'); await press('b'); await press('g'); await press('b'); await sleep(900);
+    check('typing: gb pressed twice quickly leaves the page as it is now', (await top(`return document.querySelectorAll('iframe.ol').length`)) === 0);
+    await press('g'); await press('b');
+    check('typing: gb still shows the page as it was', !!(await until(() => top(`return document.querySelectorAll('iframe.ol').length === 1`), 5000)));
+    await top(`const w = document.querySelector('iframe.ol').contentWindow; return 1`); await press('Escape');
+
+    // a link to another site, and a frame that went there
+    await ev(`w.opened = []; w.open = (...a) => { w.opened.push(a[0]); }; d.getElementById('out').click(); return 1`); await sleep(400);
+    check('typing: a link to another site opens outside the frame', (await ev(`return d.title + ' ' + w.opened.join()`)) === `typing 5 http://localhost:${SP}/x.html`);
+    await top(`const t = tabs.find(t => t.name === 'other.html'); tabs.splice(0, 0, tabs.splice(tabs.indexOf(t), 1)[0]); frames[t.id].contentWindow.location = 'http://localhost:${SP}/'; return 1`);
+    await until(() => top(`return !frames[tabs.find(t => t.name === 'other.html').id].contentDocument`), 5000);
+    writeFileSync(docU, '<!doctype html><title>other 2</title><p>other</p>'); write('last');
+    check('typing: a frame that went to another site does not stop the other tabs', !!(await shows(6)));
+    check('typing: it shows its page again when its file changes', !!(await until(() => top(`return frames[tabs.find(t => t.name === 'other.html').id].contentDocument?.title === 'other 2'`), 8000)));
+  }
+
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

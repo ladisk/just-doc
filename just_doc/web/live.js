@@ -1126,6 +1126,8 @@ const LIVE = (() => {
   // comment, the last replies, the changes near it and the keys; the field to write in is at its bottom.
   // The change that n went to without a comment has a card of its own (dashed when nobody asked for it).
   function card(st) {
+    // the field of the card that is there, its caret, and whether it has the keyboard
+    const was = fieldOf(st), caret = was && [was.selectionStart, was.selectionEnd], had = !!was && was.ownerDocument.activeElement === was;
     const box = home(st), doc = box.ownerDocument;
     const sub = st.oldShown ? null : subject(st), a = sub?.a || null, ed = a && st.editing?.id === a.id ? st.editing : null;
     if (!sub) { if (box.firstChild) box.replaceChildren(); delete box.dataset.sig; return; }
@@ -1184,12 +1186,11 @@ const LIVE = (() => {
       e.append(ta, el(doc, 'small', 'Enter saves · Shift+Enter new line · Esc cancels'));
       c.append(e);
       box.append(c);
-      const into = () => {
-        if (!ta.isConnected || st.editing?.id !== a.id || (doc.activeElement === ta && doc.hasFocus())) return;
-        doc.defaultView.focus();
-        ta.focus({ preventScroll: true });
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-      };
+      ta.setSelectionRange(...(caret || [ta.value.length, ta.value.length]));
+      // a field that is built again takes the keyboard only when it had it
+      if (ed.shown && !had) return;
+      ed.shown = true;
+      const into = () => { if (ta.isConnected && st.editing === ed) focusField(st); };
       into();
       // again once the page has handled the key and drawn: the field must have the keyboard
       st.f.contentWindow.requestAnimationFrame(() => setTimeout(into, 0));
@@ -1332,6 +1333,7 @@ const LIVE = (() => {
     document.body.classList.toggle('livefoot', !!tabs.find(t => t.id === active)?.live);
     document.body.style.setProperty('--foot', (foot.offsetHeight || 22) + 'px');
     for (const id in S) {
+      if (!S[id].editing) window.tabFree?.(id);
       const on = id === active && visible(S[id]);
       S[id].f.style.width = on ? 'calc(100% - var(--left) - 340px)' : '';
       if (S[id].old) { S[id].old.style.width = S[id].f.style.width; S[id].old.style.display = id === active ? '' : 'none'; }
@@ -1387,11 +1389,16 @@ const LIVE = (() => {
     st.old = null;
     const was = st.oldShown;
     st.oldShown = null;
+    st.oldWant = spec;   // gb again, or a page that was loaded again, while it is fetched: it is not shown any more
     if (!spec) { if (was) { st.f.contentWindow.focus(); draw(); } return; }
     try {
       const r = await fetch(spec.url);
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'this version is not kept');
-    } catch (err) { toast(err.message, true); draw(); return; }
+    } catch (err) {
+      if (st.oldWant === spec) { st.oldWant = null; toast(err.message, true); draw(); }
+      return;
+    }
+    if (st.oldWant !== spec) return;
     const f = document.createElement('iframe'), live = st.f.contentWindow;
     f.className = 'on ol';
     f.onload = () => {
@@ -1412,7 +1419,7 @@ const LIVE = (() => {
 
   // gb
   async function toggleOld(st) {
-    if (st.oldShown) { await showOld(st, null); return; }
+    if (st.oldShown || st.oldWant) { await showOld(st, null); return; }
     const n = st.rounds.length, commit = st.changes?.kind === 'commit';
     if (!commit && !n) { toast('nothing was handed over yet (Ctrl+Enter)', true); return; }
     await showOld(st, { url: folder(st) + (commit ? '.jd-commit.html' : `.jd-round${n}.html`),
@@ -1707,7 +1714,15 @@ const LIVE = (() => {
     draw();
   }
 
-  function focusField(st) { home(st)?.querySelector('#ed')?.focus({ preventScroll: true }); }
+  const fieldOf = st => st.f.contentDocument?.querySelector('#__jd_card #ed') || st.host?.querySelector('#ed') || null;
+
+  // the keyboard goes to the open field; never to one of a tab that is not shown, and never away from another field of the window
+  function focusField(st) {
+    const ta = fieldOf(st), doc = ta?.ownerDocument, at = document.activeElement;
+    if (!ta || st.t.id !== active || (doc.activeElement === ta && doc.hasFocus()) || (at !== ta && /^(INPUT|TEXTAREA)$/.test(at?.tagName))) return;
+    doc.defaultView.focus();
+    ta.focus({ preventScroll: true });
+  }
 
   function reply(st, a) {
     if (st.editing?.id === a.id) { focusField(st); return; }
@@ -1791,10 +1806,12 @@ const LIVE = (() => {
     // open: a comment that waits for an answer, as --wait counts it
     const open = st.annots.filter(a => !a.done && !lastFrom(a)).length;
     try {
+      const sent = fieldsOf(st.t.id);
       const r = await fetch(api(st.t, 'api/answers'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                                         body: JSON.stringify({ answers: got, text }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || r.status);
+      fieldsHanded(st.t.id, sent);
       // the comments that are done and were looked at leave the list now
       st.filed = st.annots.filter(a => a.done && !isNew(st, a)).map(a => a.id);
       sset(st, 'filed', st.filed);
@@ -1951,11 +1968,11 @@ const LIVE = (() => {
   async function attach(f, t) {
     const st = S[t.id] = S[t.id] || { annots: [], undo: [], rounds: [], allOpen: false, flip: new Set(), selFolded: false,
                                       archive: false, noHl: false, looked: {}, filed: [], chgOpen: false };
-    Object.assign(st, { t, f, where: {}, pointer: null, drawing: null });
+    Object.assign(st, { t, f, where: {}, drawing: null });
     st.comments ||= storeOf(st);
     // the page was loaded again: what was marked on the old one is gone, and the old page of gb with it
     st.old?.remove();
-    Object.assign(st, { old: null, oldShown: null, changes: null, item: null, texts: {}, comparing: false });
+    Object.assign(st, { old: null, oldShown: null, oldWant: null, changes: null, item: null, texts: {}, comparing: false });
     const w = f.contentWindow;
     // zoomed: a drag with the middle button, or with Space held, pans; nothing of it reaches the page
     let held = null;
@@ -2034,7 +2051,7 @@ const LIVE = (() => {
   // the comments were changed from outside (a reply of the assistant)
   function refresh(id) { S[id]?.comments.load(); }
 
-  function forget(id) { S[id]?.comments.stop(); S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
+  function forget(id) { if (S[id]) S[id].oldWant = null; S[id]?.comments.stop(); S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
 
   // the page moves under the marks when its layout changes (a plot is drawn, a window resized)
   setInterval(() => { const st = S[active]; if (st) marks(st); }, 1000);
@@ -2042,5 +2059,8 @@ const LIVE = (() => {
   // whether a comment of the page is not saved yet
   const unsaved = id => !!S[id]?.comments.unsaved;
 
-  return { attach, key, refresh, draw, forget, unsaved };
+  // whether the field of a comment is open on the page
+  const writing = id => !!S[id]?.editing;
+
+  return { attach, key, refresh, draw, forget, unsaved, writing, focusField: id => S[id] && focusField(S[id]) };
 })();

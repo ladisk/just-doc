@@ -162,6 +162,10 @@ returns at once. `H` and `L` change the tab and `Ctrl+w` closes it; the
 tab bar shows only when more than one document is open. Each tab keeps its
 page, zoom, cursor and search.
 
+While you write a comment or in a text field, a document that a command opens
+does not take the window: its tab gets a blue `new` until you show it, and a
+message names it.
+
 #### Groups of tabs
 
 One session of an assistant often opens several documents. The tabs are grouped
@@ -432,6 +436,13 @@ version:
 - A comment on a page that the new version does not have (it got shorter)
   goes to the end of the last page, also with "text not found".
 
+While you write a comment, the document stays as it is: the tab gets an amber
+`newer version`, and the new version shows when the field of the comment is
+closed. A PDF is read before it takes the place of the one shown. When it is
+broken or only half written, the old one stays, the toolbar says "the newer
+version cannot be shown yet", and the window tries again; `--wait` and `--read`
+print the error.
+
 Each comment remembers 120 letters and digits before and after its text for
 this. A changed text next to another changed text is found as one piece, so
 two comments can then point to the same new sentence. A rectangle or a point
@@ -619,6 +630,8 @@ The page is served from its own folder, so its relative links (pictures,
 scripts, data files) work; nothing outside that folder is served. When the
 HTML file changes, the page is loaded again and keeps its scroll position. A
 change in another file of the folder is not seen; save the HTML file again.
+While you write a comment on it, the new version waits (see "When the document
+changes"). A link to another site opens in a new browser window.
 
 just-doc serves Plotly and three.js at fixed addresses, so a page that an
 assistant writes needs neither the internet nor copies of them:
@@ -831,6 +844,12 @@ in a `<fieldset class="choice">` as pills and a checkbox with
 <p><label>Notes<br><textarea name="notes"></textarea></label></p>
 <p class="muted">Press Ctrl+Enter when you are done.</p>
 ```
+
+What you filled in and did not hand over yet stays when the page or the window is
+loaded again. Only the fields that you changed are filled in again, so the others
+show the new values of the page; a field without a `name` needs an `id` for it,
+and a password is not kept. After `Ctrl+Enter` the next version shows its own
+values.
 
 The answers are written to `page.answers.json` next to the page, one round per
 `Ctrl+Enter`, and

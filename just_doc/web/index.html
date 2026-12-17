@@ -301,6 +301,7 @@
 <div id="editor"><textarea id="etext" placeholder="comment …"></textarea>
   <small>Enter saves · Shift+Enter new line · Esc cancels</small></div>
 
+<script src="comments.js"></script>
 <script type="module">
 import * as pdfjsLib from './pdfjs/pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = './pdfjs/pdf.worker.min.mjs';
@@ -555,19 +556,19 @@ window.addEventListener('wheel', e => {
 
 function hint(msg) { $('hint').textContent = msg; clearTimeout(hint.t); hint.t = setTimeout(() => $('hint').textContent = '', 2500); }
 
-async function save() {
-  // a round of the history is read only: what is moved there stays there
-  if (AT) return;
-  try {
-    const r = await fetch(api('/api/annotations'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                             body: JSON.stringify({ annots: state.annots }) });
-    if (!r.ok) throw new Error(r.status);
-    $('status').className = '';
-    $('status').textContent = 'saved ✓';
-  } catch (e) {
-    $('status').className = 'err';
-    $('status').textContent = 'NOT SAVED – server is not responding';
-  }
+// the comments between this window and the server (comments.js); a round of the history is read only
+const comments = AT ? null : commentStore({ url: () => api('/api/annotations'), key: DOC, list: () => state.annots,
+  open: id => state.editing === id, onList: first => { listWork = listChanged(first); },
+  onState: () => status(comments.rev ? 'saved ✓' : 'ready') });
+let listWork = null;   // the last listChanged
+function save() { comments?.save(); }
+// for the window: whether something is not saved yet
+window.unsaved = () => !!comments?.unsaved;
+
+// what does not work goes before what did
+function status(text) {
+  $('status').className = comments?.problem ? 'err' : '';
+  $('status').textContent = comments?.problem || text;
 }
 
 function toast(msg, err = false) {
@@ -582,17 +583,16 @@ function toast(msg, err = false) {
 // writes a copy of the PDF with the comments as ordinary PDF annotations
 async function exportPdf() {
   if (state.editing) closeEditor(true);
-  $('status').className = '';
-  $('status').textContent = 'exporting …';
+  status('exporting …');
   try {
-    await save();
+    if (comments && !await comments.settled()) throw new Error('the comments are ' + comments.problem);
     const r = await fetch(api('/api/export'), { method: 'POST' });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.status);
-    $('status').textContent = 'saved ✓';
+    status('saved ✓');
     toast(`Exported ${j.n} comment(s) to ${j.file}, next to the PDF`);
   } catch (e) {
-    $('status').textContent = '';
+    status('');
     toast('Export failed: ' + e.message, true);
   }
 }
@@ -1336,7 +1336,7 @@ function showCard() {
   if (rs.length > 3) card.append(span('div', `… ${rs.length - 3} earlier`, 'none'));
   for (const r of rs.slice(-3)) {
     // the reply in the field is not shown twice
-    if (ed && state.redo !== null && r === rs[state.redo]) continue;
+    if (ed && state.redo !== null && r.at === state.redo) continue;
     const d = span('div', '', 'rep' + (r.from ? '' : ' mine'));
     d.append(span('b', (r.from || 'you') + ': '), r.text);
     card.append(d);
@@ -1453,11 +1453,11 @@ async function placeAll(stamp) {
   do {
     gen = state.gen;
     for (const a of [...state.annots]) {
-      $('status').textContent = 'finding the comments in the new version …';
+      status('finding the comments in the new version …');
       if (await place(a)) changed = true;
     }
   } while (gen !== state.gen);
-  $('status').textContent = 'ready';
+  status('ready');
   store.set('placed', stamp);
   if (changed) { redraw(); showNews(); save(); }
 }
@@ -1467,11 +1467,11 @@ async function placeAll(stamp) {
 // what came from outside for a comment; "looked" remembers this number for each comment between runs
 const outside = a => (a.replies || []).filter(r => r.from).length + (a.done ? 1 : 0);
 let looked = store.get('seen', null);
-const isNew = a => outside(a) > (looked[a.id] || 0);
+const isNew = a => outside(a) > (looked?.[a.id] || 0);
 
 // the mark in the toolbar, in the list, on the tab and in the title of the window
 function showNews() {
-  const replies = state.annots.filter(isNew).length;
+  const replies = showNews.n = state.annots.filter(isNew).length;
   // with the changes marked, n goes through them too
   const n = state.changes ? reviewItems().filter(it => !itemSeen(it)).length : replies;
   // a just-doc --wait that waits for this document: the assistant is done and it is your turn
@@ -1710,7 +1710,7 @@ function editOrReply(id) {
   const a = state.annots.find(x => x.id === id);
   if (!a) return;
   if (!draft(a)) openEditor(id, false, true);
-  else if ((a.replies || []).length) openEditor(id, false, true, a.replies.length - 1);
+  else if ((a.replies || []).length) openEditor(id, false, true, a.replies.at(-1).at);
   else openEditor(id);
 }
 
@@ -1733,7 +1733,7 @@ function toggleDone(id) {
 
 // fresh: the highlight was made together with this comment, so Esc removes it again;
 // reply: the field adds a reply to the comment and leaves the comment as it is;
-// redo: the number of your reply that the field changes, in place of a new reply.
+// redo: your reply (its time, at) that the field changes, in place of a new reply.
 // The field is at the bottom of the card of the comment.
 function openEditor(id, fresh = false, reply = false, redo = null) {
   if (AT) { readOnly(); return; }
@@ -1745,7 +1745,7 @@ function openEditor(id, fresh = false, reply = false, redo = null) {
   state.replying = reply;
   state.redo = redo;
   select(id);
-  $('etext').value = redo !== null ? a.replies[redo].text : reply ? '' : a.comment;
+  $('etext').value = redo !== null ? a.replies.find(r => r.at === redo).text : reply ? '' : a.comment;
   $('etext').placeholder = reply ? 'reply …' : 'comment …';
   showCard();
   $('etext').focus();
@@ -1760,7 +1760,10 @@ function closeEditor(commit) {
   if (a && state.replying && state.redo !== null) {
     // an empty field takes the reply away
     if (commit) {
-      if (said) a.replies[state.redo].text = said; else a.replies.splice(state.redo, 1);
+      const r = a.replies.find(r => r.at === state.redo);
+      if (!said) a.replies = a.replies.filter(x => x !== r);
+      else if (r) r.text = said;
+      else a.replies.push({ text: said, at: new Date().toISOString() });   // taken away in another window
       redraw();
       showNews();
       save();
@@ -1795,30 +1798,31 @@ $('etext').addEventListener('keydown', e => {
 $('etext').addEventListener('blur', () => { if (document.hasFocus() && !state.drawing) closeEditor(true); });
 
 // the comments were changed from outside (a reply came in): read them again
-window.reloadAnnots = async () => {
-  if (AT) return;
-  try {
-    const before = state.annots.filter(isNew).length;
-    state.annots = (await (await fetch(api('/api/annotations'))).json()).annots || [];
-    state.gen = (state.gen || 0) + 1;
-    if (await keepOnPages()) save();
-    redraw();
-    showNews();
-    // the open card shows the new reply; while a comment is written it is left alone
-    const it = state.item;
-    if (it && !state.editing) {
-      const fresh = x => x && state.annots.find(y => y.id === x.id);
-      if (it.near) it.near = fresh(it.near) || null;
-      // a comment that is gone takes its card with it
-      if (it.a && !(it.a = fresh(it.a))) state.item = null;
-      showCard();
-    }
-    $('list').querySelector('.on')?.scrollIntoView({ block: 'nearest' });
-    const n = state.annots.filter(isNew).length;
-    // during a round the replies come one by one: the message comes when the assistant is done (showNews)
-    if (n > before && !store.get('waiting', false)) toast(`${n} new ${n > 1 ? 'replies' : 'reply'} — n goes to the next one`);
-  } catch (err) { console.error('reading the comments again failed', err); }
-};
+window.reloadAnnots = () => comments?.load();
+
+// the list came from the server with changes; first: it was loaded for the first time
+async function listChanged(first) {
+  const before = showNews.n || 0;
+  state.gen = (state.gen || 0) + 1;
+  // on the first run everything that is there counts as looked at
+  if (first && !looked) { looked = {}; for (const a of state.annots) looked[a.id] = outside(a); store.set('seen', looked); }
+  if (await keepOnPages().catch(() => false)) save();
+  redraw();
+  showNews();
+  // the open card shows the new reply; while a comment is written it is left alone
+  const it = state.item, gone = x => x && !state.annots.includes(x);
+  if (it && !state.editing) {
+    if (gone(it.near)) it.near = null;
+    // a comment that is gone takes its card with it
+    if (gone(it.a)) state.item = null;
+    showCard();
+  }
+  $('list').querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  if (first) { await placeAll(info.file).catch(() => {}); return; }
+  // during a round the replies come one by one: the message comes when the assistant is done (showNews)
+  const n = showNews.n;
+  if (n > before && !store.get('waiting', false)) toast(`${n} new ${n > 1 ? 'replies' : 'reply'} — n goes to the next one`);
+}
 
 // tells the just-doc --wait command that the comments are ready to be read
 function readOnly() { hint(`round ${AT} as it was: read only · gh goes back to now`); }
@@ -1826,12 +1830,17 @@ function readOnly() { hint(`round ${AT} as it was: read only · gh goes back to 
 async function handOver() {
   if (AT) { readOnly(); return; }
   if (state.editing) closeEditor(true);
-  await save();
+  await comments.handOver(handOverNow, why => toast('Not handed over: the comments are ' + why, true));
+}
+
+// returns whether it worked
+async function handOverNow() {
   filed = state.annots.filter(a => a.done && !isNew(a)).map(a => a.id);
   store.set('filed', filed);
   drawList();
   try {
-    const j = await (await fetch(api('/api/done'), { method: 'POST' })).json();
+    const r = await fetch(api('/api/done'), { method: 'POST' }), j = await r.json();
+    if (!r.ok) throw new Error(j.error);
     // open: a comment that waits for an answer, as --wait counts it
     const open = state.annots.filter(a => !a.done && !lastFrom(a)).length;
     store.set('waiting', open > 0);
@@ -1843,6 +1852,7 @@ async function handOver() {
     showNews();
     toast(!j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --wait'
           : open ? `Handed over ${open} open comment(s)` : 'Handed over, but no comment is open: nothing to answer');
+    return true;
   } catch { toast('Not handed over: the server is not responding', true); }
 }
 
@@ -3204,7 +3214,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.ctrlKey && !e.altKey && e.key === 'Enter') {
     e.preventDefault();
-    handOver();
+    if (!e.repeat) handOver();
     return;
   }
   if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 's') {
@@ -3307,24 +3317,23 @@ if (store.get('noSide', false)) document.body.classList.add('no-side');
 setMode('normal');
 applyScale();
 await loadRounds();
-try {
-  const r = await fetch(api('/api/annotations'));
-  state.annots = (await r.json()).annots || [];
-  if (AT) showPast();
-  $('status').textContent = AT ? 'read only' : 'ready';
-} catch {
-  $('status').className = 'err';
-  $('status').textContent = 'server is not responding';
+if (AT) {
+  try {
+    state.annots = (await (await fetch(api('/api/annotations'))).json()).annots || [];
+    showPast();
+    await keepOnPages();
+  } catch (err) { console.error('reading the comments of the round failed', err); }
+} else {
+  // without an answer the viewer starts with an empty list, and the store goes on trying
+  comments.load();
+  await comments.settled();
 }
-// on the first run everything that is there counts as looked at
-if (!looked) { looked = {}; for (const a of state.annots) looked[a.id] = outside(a); store.set('seen', looked); }
-if (await keepOnPages().catch(() => false)) save();
 redraw();
 showNews();
 goto(store.get('page', 1));
 if (store.get('single', false)) { state.scaleBefore = store.get('scaleBefore', 0); setSingle(true, false); }
-await placeAll(AT ? 'round' + AT : info.file).catch(() => {});
-if (AT) $('status').textContent = 'read only';
+await (AT ? placeAll('round' + AT).catch(() => {}) : listWork);
+if (AT) status('read only');
 window.__ready = true;
 // the changes stay marked when the window loads a new version of the file; after a hand-over
 // they are marked until m hides them

@@ -1,6 +1,6 @@
 // Smoke test of the viewer in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, copyFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -192,6 +192,126 @@ try {
   await sleep(600);
   const beside = await ev(`const c=d.querySelector('.pg .card'), pg=c?.parentElement; return c ? [c.offsetLeft >= pg.offsetWidth, pg.getBoundingClientRect().left] : null`);
   check('the card stands beside the page, which moved left', beside?.[0] && beside[1] > 0, JSON.stringify(beside));
+  await cmd('Emulation.clearDeviceMetricsOverride');
+
+  // ---- comments are never lost ----
+
+  // the server merges what a window changed into the file
+  const file = join(tmp, 'report.comments.json'), url = `${base}/api/annotations?d=${encodeURIComponent(docId)}`;
+  const post = async body => { const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+  const byText = async c => (await annots()).find(a => a.comment === c);
+  const at = n => `2026-01-01T00:00:0${n}.000Z`;
+  const saved = readFileSync(file, 'utf8');
+  {
+    const a = { id: 'm1', comment: 'one', text: 'x', rects: [{ p: 1, x: 10, y: 10, w: 50, h: 10 }], created: at(0), replies: [{ text: 'mine 1', at: at(1) }, { text: 'mine 2', at: at(2) }] };
+    const b = { id: 'm2', comment: 'two', text: 'x', rects: [{ p: 1, x: 10, y: 10, w: 50, h: 10 }], created: at(0) };
+    const disk = async id => (await annots()).find(x => x.id === id);
+    const fresh = { fresh: true, fields: ['comment', 'text', 'rects', 'created'], replies: [at(1), at(2)] };
+    let r = await post({ annots: [a, b], changed: [a, b], edits: { m1: fresh, m2: { ...fresh, replies: [] } } });
+    check('merge: new comments are added, the others stay, the answer is the merged list',
+      !!r.annots?.find(x => x.id === 'm2')?.n && !!(await byText('smoke comment')) && !!(await byText('second comment')), JSON.stringify(r).slice(0, 300));
+    // a reply, a done mark that the window does not know of; then it edits one own reply and removes the other
+    const n = (await disk('m1')).n;
+    run('--reply', String(n), 'from outside', '--from', 'bot'); run('--done', String(n));
+    const stale = { ...a, replies: [{ text: 'mine 1 edited', at: at(1) }] };
+    const body = { annots: [stale], changed: [stale], edits: { m1: { fresh: false, fields: [], replies: [at(1), at(2)] } } };
+    await post(body); await post(body);
+    const m1 = await disk('m1');
+    check('merge: an edited and a removed reply stay so, the reply from outside is kept, also when sent twice',
+      JSON.stringify(m1.replies.map(x => x.text)) === JSON.stringify(['mine 1 edited', 'from outside']), JSON.stringify(m1));
+    check('merge: a done mark from outside is not undone by a window that does not know of it', m1.done === true);
+    const open = { ...stale, done: false };
+    await post({ annots: [open], changed: [open], edits: { m1: { fresh: false, fields: ['done', 'done_at'], replies: [] } } });
+    check('merge: the author opens a done comment again', (await disk('m1')).done === false && !(await disk('m1')).done_at);
+    await post({ annots: [], changed: [], deleted: ['m2'] });
+    check('merge: a comment goes only when it was deleted', !(await disk('m2')) && !!(await disk('m1')) && !!(await byText('smoke comment')));
+    // a window of an older just-doc sends the whole list
+    r = await post({ annots: (await annots()).filter(x => x.id !== 'm1') });
+    check('a body without "changed" replaces the list, as before', r.status === 200 && !(await disk('m1')) && !!(await byText('smoke comment')));
+    const broken = readFileSync(file, 'utf8').slice(0, 100);
+    writeFileSync(file, broken);
+    const got = (await fetch(url)).status, put = [await post({ annots: [b], changed: [b] }), await post({ annots: [b] })];
+    check('a damaged comments file gives an error and is not overwritten', got === 500 && put.every(p => p.status === 500 && p.error) && readFileSync(file, 'utf8') === broken,
+      JSON.stringify([got, put]));
+    writeFileSync(file, saved);
+    await ev(`w.reloadAnnots(); return 1`);
+  }
+
+  // the window: the requests of the viewer go through w.net, which fails them as a test wants
+  const net = mode => ev(`if (!w.realFetch) { w.realFetch = w.fetch; w.calls = [];
+      w.fetch = (u, o) => { const m = o?.method || 'GET'; w.calls.push(m + ' ' + String(u).split('?')[0]);
+        if (/annotations/.test(u)) {
+          if (w.net === 'down' || (w.net === 'nosave' && m === 'POST')) return Promise.reject(new TypeError('down'));
+          if (w.net === '502') return Promise.resolve(new w.Response('{"error": "bad gateway"}', { status: 502 }));
+          if (w.net === 'odd') return Promise.resolve(new w.Response('{}')); }
+        return w.realFetch(u, o); }; }
+    w.net = ${JSON.stringify(mode)}; return 1`);
+  const statusText = () => ev(`return d.getElementById('status').textContent`);
+  const say = () => ev(`const t = d.getElementById('toast'); return t.style.display === 'block' ? t.textContent : ''`);
+  const calls = what => ev(`return w.calls.filter(c => c === ${JSON.stringify(what)}).length`);
+  const inList = t => until(async () => (await list()).includes(t), 5000);
+  const shots = process.env.SHOTS;
+  const shot = async name => { if (shots) writeFileSync(join(shots, name), Buffer.from((await cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64')); };
+  // a reply to the comment with this text, written in the window
+  const replyTo = async (text, said) => {
+    await key('Escape'); await key('Escape');
+    for (let k = 0; k < 9 && !(await ev(`return d.querySelector('#list .on')?.innerText`) || '').includes(text); k++) { await key('n'); await sleep(150); }
+    await key('a');
+    await until(() => ev(`return d.getElementById('etext').offsetParent !== null`), 3000);
+    await type(said);
+  };
+  const saidOn = async (c, text) => (await byText(c))?.replies?.some(r => r.text === text);
+  await inList('author reply');
+
+  await net('502');
+  await ev(`w.reloadAnnots(); return 1`);
+  check('a load that answers with an error keeps the list and says so',
+    !!(await until(async () => /cannot be read, trying again: bad gateway/.test(await statusText()), 5000)) && (await list()).includes('second comment'), await statusText());
+  await net('odd');
+  await ev(`w.reloadAnnots(); return 1`); await until(() => ev(`return w.calls.length > 3`), 8000);
+  check('a load without a list of comments keeps the list', (await list()).includes('second comment') && /trying again/.test(await statusText()), await statusText());
+  await net('');
+  check('the message goes once it works', !!(await until(async () => !/trying/.test(await statusText()), 12000)), await statusText());
+
+  await net('nosave');
+  await replyTo('second comment', 'written offline');
+  check('a failed save: the window says that it is not saved yet', !!(await until(async () => /^not saved yet, trying again/.test(await statusText()), 5000)), await statusText());
+  await shot('not-saved-pdf.png');
+  run('--reply', '2', 'reply during the outage', '--from', 'bot');
+  await ev(`w.reloadAnnots(); return 1`); await sleep(700);
+  check('a load does not take away what is not saved yet', (await list()).includes('written offline'));
+  const rounds0 = await calls('POST /api/done');
+  await key('Enter', { ctrlKey: true });
+  check('Ctrl+Enter with a comment that cannot be saved says so and does not hand over',
+    !!(await until(async () => /^Not handed over: the comments are not saved yet/.test(await say()), 5000)) && (await calls('POST /api/done')) === rounds0, await say());
+  await net('');
+  check('it is saved when the server is back, with the reply from outside',
+    !!(await until(async () => await saidOn('second comment', 'written offline') && await saidOn('second comment', 'reply during the outage'), 15000)), JSON.stringify(await byText('second comment')));
+  check('and the message goes', !!(await until(async () => (await statusText()) === 'saved ✓', 8000)) && !!(await inList('reply during the outage')), await statusText());
+
+  // Ctrl+Enter: a double press, a held key
+  await key('Enter', { ctrlKey: true }); await key('Enter', { ctrlKey: true, repeat: true }); await key('Enter', { ctrlKey: true });
+  await until(async () => (await calls('POST /api/done')) > rounds0, 5000); await sleep(400);
+  await key('Enter', { ctrlKey: true }); await sleep(300);
+  check('a double press of Ctrl+Enter hands over once', (await calls('POST /api/done')) === rounds0 + 1, String(await calls('POST /api/done')));
+  await sleep(1300);
+  await key('Enter', { ctrlKey: true });
+  check('a later Ctrl+Enter without changes hands over again', !!(await until(async () => (await calls('POST /api/done')) === rounds0 + 2, 5000)));
+
+  // the window is loaded again before the save worked
+  await net('down');
+  await replyTo('second comment', 'kept over a reload');
+  await until(async () => /^not saved yet/.test(await statusText()), 5000);
+  // the first two loads of the new window fail too
+  const script = await cmd('Page.addScriptToEvaluateOnNewDocument', { source:
+    `{ const real = window.fetch; let n = 0; window.fetch = (u, o) => /annotations/.test(u) && n++ < 2 ? Promise.resolve(new Response('{"error": "not yet"}', { status: 500 })) : real(u, o); }` });
+  await cmd('Page.reload');
+  check('what was not saved is saved after a reload of the window, also when its first loads fail',
+    !!(await until(() => saidOn('second comment', 'kept over a reload'), 20000)), JSON.stringify(await byText('second comment')));
+  check('and nothing else is lost', !!(await inList('author reply')) && !!(await byText('smoke comment')) && (await byText('second comment')).replies.length >= 4, JSON.stringify((await byText('second comment')).replies));
+  check('localStorage is cleared once it is saved', !!(await until(() => ev(`return !Object.keys(w.localStorage).some(k => k.startsWith('unsaved:'))`), 5000)));
+  await cmd('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
+
   // a file just-doc cannot show is refused; a PDF the window cannot show is not a silent success
   const runf = (file, ...a) => spawnSync('uv', ['run', '--project', repo, 'just-doc', file, ...a, '--port', String(SP), '--no-window'],
     { cwd: repo, env, encoding: 'utf8', timeout: 60000 });

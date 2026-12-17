@@ -1439,6 +1439,82 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('place deck: n goes through them in that order, showing their slides', JSON.stringify(await nOrder(5)) === JSON.stringify(wantD));
   }
 
+  // ---- comments are never lost: the window's requests for the comments fail as a test wants ----
+  {
+    const docS = join(site, 'safe.html'), fileS = join(site, 'safe.live.comments.json');
+    writeFileSync(docS, '<!doctype html><meta charset="utf-8"><title>safe</title><p id="s1">First paragraph of the page.</p><p id="s2">Second paragraph of the page.</p><input name="f1">');
+    utimesSync(docS, new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    run('t16', docS, '--live');
+    const runs = () => until(() => ev(`return d.title === 'safe' && !!d.getElementById('__jd_marks') && d.hasFocus()`), 15000);
+    check('safe: the page runs', !!(await runs()));
+    const net = mode => top(`if (!window.realFetch) { window.realFetch = window.fetch; window.calls = [];
+        window.fetch = (u, o) => { const m = o?.method || 'GET'; calls.push(m + ' ' + String(u).split('?')[0]);
+          if (/annotations/.test(u)) {
+            if (window.net === 'down') return Promise.reject(new TypeError('down'));
+            if (window.net === '502') return Promise.resolve(new Response('{}', { status: 502 }));
+            // a just-doc from before the merged list: the answer to a save has no list
+            if (window.net === 'old' && m === 'POST') { const b = JSON.parse(o.body); return realFetch(u, { ...o, body: JSON.stringify({ annots: b.annots }) }).then(() => new Response('{"ok": true}')); } }
+          return realFetch(u, o); }; }
+      window.net = ${JSON.stringify(mode)}; return 1`);
+    const state = () => top(`return document.getElementById('fsave').textContent`);
+    const comment = c => stored(fileS).find(a => a.comment === c);
+    const write = async text => { await until(() => ev(`return !!d.getElementById('ed')`), 3000); await ev(`const e = d.getElementById('ed'); e.value = ${JSON.stringify(text)}; e.dispatchEvent(new w.Event('input')); return 1`); };
+    const list = () => top(`return document.getElementById('list').textContent`);
+
+    // a while a field is open: its text is saved first, for the same comment the field just keeps the keyboard
+    await select('s1', 0, 5); await press('a'); await write('first field');
+    await ev(`d.activeElement.blur(); return 1`); await press('a');
+    check('safe: a on the comment whose field is open goes back to the field', (await ev(`return d.activeElement.id + ' ' + d.activeElement.value`)) === 'ed first field');
+    await select('s2', 0, 6); await press('a');
+    check('safe: a on other text saves what the open field held', !!(await until(() => comment('first field'), 5000)), JSON.stringify(stored(fileS)));
+    // a list that comes in meanwhile keeps the comment that is being written
+    await write('second field');
+    run('t16', docS, '--live', '--reply', '1', 'while you write', '--from', 'bot');
+    await until(async () => (await list()).includes('while you write'), 8000);
+    check('safe: a reply from outside leaves the open field as it is', (await ev(`return d.getElementById('ed')?.value`)) === 'second field' && stored(fileS).length === 1);
+
+    await net('down');
+    await typeIn('second field');
+    check('safe: the key bar says that a comment is not saved yet', !!(await until(async () => /^not saved yet, trying again/.test(await state()), 5000)), await state());
+    await shot('17-not-saved.png');
+    run('t16', docS, '--live', '--reply', '1', 'during the outage', '--from', 'bot');
+    await sleep(700);
+    check('safe: it stays in the list meanwhile', (await list()).includes('second field'));
+    const handed = () => top(`return calls.filter(c => c === 'POST api/answers').length`);
+    const ctrlEnter = (o = '') => ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true${o} })); return 1`);
+    await ctrlEnter();
+    check('safe: Ctrl+Enter does not hand over what is not saved', !!(await until(() => top(`return /^Not handed over: the comments are not saved yet/.test(document.getElementById('toast').textContent)`), 5000)) && (await handed()) === 0);
+    check('safe: the window does not load a new version of itself meanwhile', (await top(`return unsaved()`)) === true);
+    await net('');
+    check('safe: it is saved when the server is back, and the message goes',
+      !!(await until(async () => comment('second field')?.n === 2 && !(await state()), 15000)) && comment('first field').replies.length === 2, JSON.stringify(stored(fileS)));
+    await net('502');
+    await top(`LIVE.refresh(active); return 1`);
+    check('safe: an error answer to a load keeps the list', !!(await until(async () => /cannot be read, trying again/.test(await state()), 5000)) && (await list()).includes('second field'));
+    await net('');
+    await until(async () => !(await state()), 12000);
+
+    await ctrlEnter(); await ctrlEnter(', repeat: true'); await ctrlEnter();
+    await until(async () => (await handed()) > 0, 5000); await sleep(400);
+    await ctrlEnter(); await sleep(300);
+    check('safe: a double press of Ctrl+Enter hands over once', (await handed()) === 1, String(await handed()));
+    await sleep(1300); await ctrlEnter();
+    check('safe: a later Ctrl+Enter without changes hands over again', !!(await until(async () => (await handed()) === 2, 5000)));
+
+    // an older just-doc on the other machine
+    await net('old');
+    await select('s2', 7, 16); await press('a'); await typeIn('to an older one');
+    check('safe: a server that answers a save without the list: the list is loaded', !!(await until(async () => /#3/.test(await list()), 5000)) && comment('to an older one')?.n === 3);
+
+    // the window is loaded again before the save worked
+    await net('down');
+    await select('s1', 6, 15); await press('a'); await typeIn('over a reload');
+    await until(async () => /^not saved yet/.test(await state()), 5000);
+    await cmd('Page.reload');
+    check('safe: what was not saved is saved after a reload of the window', !!(await until(() => comment('over a reload'), 20000)));
+    check('safe: nothing else is lost', stored(fileS).length === 4 && comment('first field').replies.length === 2, JSON.stringify(stored(fileS)));
+  }
+
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

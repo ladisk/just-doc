@@ -79,6 +79,7 @@
   #foot #fkeys { flex: 1; min-width: 0; }
   #mode { color: #ffd166; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; flex: none; }
   #fhint { color: #ffd166; }
+  #fsave { color: #ff6b6b; font-weight: 700; }
   #foot kbd { background: #555; border-radius: 3px; padding: 0 3px; color: #fff; font: inherit; }
   body.livefoot iframe.on { height: calc(100% - var(--bar) - var(--foot, 22px)); }
     body.livefoot #side { bottom: var(--foot, 22px); }
@@ -167,7 +168,7 @@
 <div id="grip" title="drag to change the width, double-click for the default"></div>
 <div id="tabs"></div>
 <div id="toast"></div>
-<div id="foot"><span id="mode">normal</span><span id="fhint"></span><span id="fchg"></span><span id="fkeys"><kbd>a</kbd> comment/reply &nbsp;<kbd>r</kbd> area/pin &nbsp;<span id="fzoom" hidden><kbd>+</kbd>/<kbd>-</kbd> zoom &nbsp;<kbd>0</kbd> fit &nbsp;</span><span id="fzoomp" hidden><kbd>Ctrl</kbd>+wheel/<kbd>+</kbd>/<kbd>-</kbd> zoom &nbsp;<kbd>Ctrl</kbd>+<kbd>0</kbd> 100 % &nbsp;</span><kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>D</kbd> done ones &nbsp;<kbd>C</kbd> marks &nbsp;<kbd>m</kbd>/<kbd>M</kbd> changes &nbsp;<kbd>gb</kbd> as it was &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>d</kbd> delete &nbsp;<kbd>u</kbd> undo &nbsp;<kbd>c</kbd> list &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>H</kbd>/<kbd>L</kbd> tab &nbsp;<kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> group &nbsp;<kbd>Alt</kbd>+<kbd>s</kbd> groups &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
+<div id="foot"><span id="mode">normal</span><span id="fhint"></span><span id="fsave"></span><span id="fchg"></span><span id="fkeys"><kbd>a</kbd> comment/reply &nbsp;<kbd>r</kbd> area/pin &nbsp;<span id="fzoom" hidden><kbd>+</kbd>/<kbd>-</kbd> zoom &nbsp;<kbd>0</kbd> fit &nbsp;</span><span id="fzoomp" hidden><kbd>Ctrl</kbd>+wheel/<kbd>+</kbd>/<kbd>-</kbd> zoom &nbsp;<kbd>Ctrl</kbd>+<kbd>0</kbd> 100 % &nbsp;</span><kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>D</kbd> done ones &nbsp;<kbd>C</kbd> marks &nbsp;<kbd>m</kbd>/<kbd>M</kbd> changes &nbsp;<kbd>gb</kbd> as it was &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>d</kbd> delete &nbsp;<kbd>u</kbd> undo &nbsp;<kbd>c</kbd> list &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>H</kbd>/<kbd>L</kbd> tab &nbsp;<kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> group &nbsp;<kbd>Alt</kbd>+<kbd>s</kbd> groups &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
 <div id="hist"><h1>History <small>j / k move · Enter shows the round in the window · Esc closes</small></h1><div id="histlist"></div></div>
 <div id="help"><div class="card">
   <h2>Keys of a live page — <kbd>/</kbd> filters, <kbd>?</kbd> or <kbd>Esc</kbd> closes</h2>
@@ -205,6 +206,7 @@
     <tr><td><span class="st wait">not seen yet</span> <span class="st skip">seen 10:31, no reply</span></td><td>handed over; the assistant has not read it yet, or read it and left it without a reply</td></tr>
   </table>
 </div></div>
+<script src="comments.js"></script>
 <script src="live.js"></script>
 <script>
 // The window: one tab per open document. Each document is a full viewer in its own frame,
@@ -439,7 +441,10 @@ function unsaved() {
   if (editing(document) || document.getElementById('ed')) return true;
   for (const t of tabs) {
     let d;
-    try { d = frames[t.id]?.contentDocument; } catch { continue; }
+    try {
+      if (LIVE.unsaved(t.id) || (!t.live && frames[t.id]?.contentWindow.unsaved?.())) return true;
+      d = frames[t.id]?.contentDocument;
+    } catch { continue; }
     if (!d) continue;
     if (editing(d)) return true;
     if (t.live && [...d.querySelectorAll('input, textarea, select')].some(el =>
@@ -550,7 +555,7 @@ document.addEventListener('keydown', e => {
     if (t.live) { if (LIVE.key(e, t.id)) e.preventDefault(); }
     else {
       e.preventDefault();
-      f.contentWindow.document?.body?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true }));
+      f.contentWindow.document?.body?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey, repeat: e.repeat, bubbles: true, cancelable: true }));
     }
     if (!document.activeElement?.closest?.('.jdhost') && !document.getElementById('hist')?.classList.contains('open')) f.contentWindow.focus();
     if (e.defaultPrevented) return;

@@ -6,6 +6,11 @@ packages). It makes a comment with a mouse drag, hands over with Ctrl+Enter
 It also checks that a file type just-doc cannot show is refused, and that a PDF
 the window cannot load gives status 1 with the error for the command,
 `--read` and `--wait`, shows it in the tab, and goes away when the file is fixed.
+That comments are never lost: the server merges the changes of a window into the
+file (replies and done marks from outside, the same request twice, a damaged
+file); with failing requests the window keeps its list, says that it is not
+saved yet, does not hand over, and saves later, also after a reload; a double
+press of Ctrl+Enter hands over once.
 
 Needs Node 22 or newer, `uv`, `pandoc` and Chromium or Chrome. It uses a temp
 folder, its own cache, port 8961 and debugging port 9361 (`SMOKE_PORT`,
@@ -39,7 +44,9 @@ in a deck; in a deck an area dragged past the edge of its slide and a pin beside
 `<body>` (an older one on `<body>` is detached); an area drawn on a picture is anchored to the picture and stays on it when text is put
 above it in its box; comments on a picture stay on it when a picture is put before it or it is
 drawn again, and are detached when an older picture takes its place. A PDF of the "other machine" is shown here, its
-comments are saved there and Ctrl+Enter ends its `--wait`. A picture that cannot be
+comments are saved there and Ctrl+Enter ends its `--wait`. Comments on a live page are
+not lost either: the same checks with failing requests as in `smoke.mjs`, an older
+server that answers without the list, and `a` while another field is open. A picture that cannot be
 decoded and a live page whose file is gone give their error in the tab, to the
 command and to `--wait` (status 1); the error goes when the file is back.
 For `--hc-machine` it starts a second just-doc on port 8963 as the "other

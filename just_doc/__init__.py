@@ -139,6 +139,7 @@ window.cancelAnimationFrame = id => clearTimeout(id);
 </script>"""
 MERMAID = re.compile(r"^```+ *\{?\.?mermaid\}? *\n(.*?)^```+ *$", re.M | re.S)
 WRITING = threading.Lock()   # held while the comments file is read, changed and written back
+UNREADABLE = (OSError, ValueError, TypeError, AttributeError, KeyError)   # a comments file that is damaged
 GUIDE = """\
 just-doc: review a document together with its author
 
@@ -653,6 +654,48 @@ def keep_replies(doc, annots, live=False):
             a["done"] = True
             if "done_at" in was:
                 a["done_at"] = was["done_at"]
+
+
+def merge_comments(doc, obj, live=False):
+    """Put what a window changed into the comments on disk and return the merged list.
+
+    ``obj["changed"]`` are the comments it added or changed and ``obj["deleted"]`` the ids of the
+    ones it removed. ``obj["edits"]`` says for the id of each changed one what was changed:
+    ``fields``, ``replies`` (the ``at`` of the author's replies that were added, changed or
+    removed) and ``fresh``, true when the comment is new. Everything else stays as it is on
+    disk, as the window may not know of it yet. The same request again changes nothing.
+    """
+    annots = load_comments(doc, live)["annots"]
+    before, known = json.dumps(annots), {a.get("id"): a for a in annots}
+    for new in obj["changed"]:
+        was, own = known.get(new["id"]), {r.get("at"): r for r in new.get("replies", []) if not r.get("from")}
+        edit = (obj.get("edits") or {}).get(new["id"]) or {"fresh": True, "fields": list(new), "replies": list(own)}
+        if was is None:
+            # deleted elsewhere: it comes back for what the author wrote, not because it was moved
+            if edit["fresh"] or edit["replies"] or {"comment", "done"} & set(edit["fields"]):
+                if any(a.get("n") == new.get("n") for a in annots):
+                    new.pop("n", None)
+                annots.append(new)
+            continue
+        for k in set(edit["fields"]) - {"id", "n", "seen", "replies"}:
+            if k in new:
+                was[k] = new[k]
+            else:
+                was.pop(k, None)
+        if edit["replies"]:
+            replies = was.get("replies", [])
+            # a new reply opens the comment, also when the window did not know that it is done
+            if was.get("done") and "done" not in edit["fields"] and set(own) & set(edit["replies"]) - {r.get("at") for r in replies}:
+                was["done"] = False
+                was.pop("done_at", None)
+            kept = [r for r in replies if r.get("from") or r.get("at") not in edit["replies"]]
+            was["replies"] = sorted(kept + [own[at] for at in edit["replies"] if at in own], key=lambda r: stamp_key(r.get("at")))
+    deleted = set(obj.get("deleted") or [])
+    annots = [a for a in annots if a.get("id") not in deleted]
+    numbered(annots)
+    if json.dumps(annots) != before:
+        save_comments(doc, annots, live)
+    return annots
 
 
 def cache_dir():
@@ -1967,7 +2010,10 @@ def make_handler(tabs):
             elif route == "/api/info":
                 self._json(200, {"name": doc.name, "path": str(doc), "file": doc.stat().st_mtime})
             elif route == "/api/annotations":
-                self._json(200, load_comments(doc, key in tabs.live))
+                try:
+                    self._json(200, load_comments(doc, key in tabs.live))
+                except UNREADABLE as exc:
+                    self._json(500, {"error": f"{comments_path(doc, key in tabs.live).name} cannot be read: {exc}"})
             elif route == "/api/wait":
                 # answers within half a minute, so the command notices when just-doc is gone
                 seconds = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("s", ["25"])[0]
@@ -2180,11 +2226,21 @@ def make_handler(tabs):
             except Exception as exc:  # noqa: BLE001
                 self._json(400, {"error": str(exc)})
                 return
-            with WRITING:
-                keep_replies(doc, obj["annots"], key in tabs.live)
-                numbered(obj["annots"])
-                save_comments(doc, obj["annots"], key in tabs.live)
-            self._json(200, {"ok": True, "n": len(obj["annots"])})
+            try:
+                with WRITING:
+                    if isinstance(obj.get("changed"), list):
+                        annots = merge_comments(doc, obj, key in tabs.live)
+                    else:   # a window of an older just-doc: the whole list
+                        annots = obj["annots"]
+                        keep_replies(doc, annots, key in tabs.live)
+                        numbered(annots)
+                        save_comments(doc, annots, key in tabs.live)
+            except UNREADABLE as exc:
+                self._json(500, {"error": f"{comments_path(doc, key in tabs.live).name} cannot be read or written: {exc}"})
+                return
+            if "changed" in obj:
+                tabs.touch(key)   # the other windows
+            self._json(200, {"ok": True, "n": len(annots), "annots": annots})
 
         def end_headers(self):
             self.send_header("Cache-Control", "no-store")

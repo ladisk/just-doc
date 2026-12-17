@@ -363,26 +363,36 @@ const LIVE = (() => {
 
   // ---- storage ----
 
-  async function load(st) {
-    try { st.annots = (await (await fetch(api(st.t, 'api/annotations'))).json()).annots || []; } catch { return; }
-    // a new comment that is still being written is not saved yet
-    const e = st.editing;
-    if (e?.mode === 'new' && e.annot && !st.annots.some(a => a.id === e.id)) st.annots.push(e.annot);
-  }
+  // the comments of a page between this window and the server (comments.js)
+  const storeOf = st => commentStore({ url: () => api(st.t, 'api/annotations'), key: st.t.id, list: () => st.annots,
+    unsent: id => st.editing?.mode === 'new' && st.editing.id === id, open: id => st.editing?.id === id,
+    onList: first => listChanged(st, first), onState: drawState });
 
-  async function save(st) {
-    try {
-      const r = await fetch(api(st.t, 'api/annotations'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                                            body: JSON.stringify({ annots: st.annots }) });
-      if (!r.ok) throw new Error();
-    } catch { toast('NOT SAVED: the server is not responding', true); return; }
-    await load(st);   // the numbers come from the server
-    place(st);
+  function save(st) { st.comments.save(); draw(); }
+
+  // what is not saved yet, in the key bar
+  function drawState() { document.getElementById('fsave').textContent = S[active]?.comments.problem || ''; }
+
+  // the list came from the server with changes: a reply of the assistant, the number of a new comment
+  function listChanged(st, first) {
+    const before = st.news || 0;
+    if (first) firstLook(st);
+    place(st, first);
+    showNews(st);
     draw();
+    if (!first && st.news > before && !st.editing) toast(`${st.news} new ${st.news > 1 ? 'replies' : 'reply'} — n goes to the next one`);
   }
 
-  // place every comment on the page; a change of "detached" is saved
-  function place(st) {
+  // on the first run everything that is there counts as looked at
+  function firstLook(st) {
+    st.filed = sget(st, 'filed', []);
+    st.looked = sget(st, 'seen', null);
+    if (!st.looked) { st.looked = {}; for (const a of st.annots) st.looked[a.id] = outside(a); sset(st, 'seen', st.looked); }
+  }
+
+  // place every comment on the page; keep: a change of "detached" is saved. Only when the page was loaded:
+  // two windows that lay the page out in different ways would else go on correcting each other.
+  function place(st, keep = false) {
     const doc = st.f.contentDocument;
     if (!doc?.body) return;
     st.where = {};
@@ -390,7 +400,7 @@ const LIVE = (() => {
     for (const a of st.annots) {
       const loc = locate(doc, a);
       if (loc) st.where[a.id] = loc;
-      if (!!a.detached !== !loc) { a.detached = !loc; changed = true; }
+      if (keep && !!a.detached !== !loc) { a.detached = !loc; changed = true; }
     }
     if (changed) save(st);
   }
@@ -429,8 +439,9 @@ const LIVE = (() => {
 
   // the number of comments with news goes to the tab
   function showNews(st) {
+    st.news = st.annots.filter(a => isNew(st, a)).length;
     // with the changes marked, n goes through them too
-    const n = st.changes ? reviewItems(st).filter(it => !itemSeen(st, it)).length : st.annots.filter(a => isNew(st, a)).length;
+    const n = st.changes ? reviewItems(st).filter(it => !itemSeen(st, it)).length : st.news;
     if (st.badge !== n) { st.badge = n; window.tabNews?.(st.t.id, n, false); }
   }
 
@@ -1167,7 +1178,7 @@ const LIVE = (() => {
         // in the window of just-doc the keys of the page (Ctrl+Enter, the zoom) do not come by the page first
         if (doc === document && key(ev, st.t.id)) { ev.preventDefault(); ev.stopPropagation(); return; }
         ev.stopPropagation();
-        if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey) { ev.preventDefault(); commit(st, ta.value); }
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.ctrlKey) { ev.preventDefault(); commit(st); }
         else if (ev.key === 'Escape') { ev.preventDefault(); cancel(st); }
       };
       e.append(ta, el(doc, 'small', 'Enter saves · Shift+Enter new line · Esc cancels'));
@@ -1326,6 +1337,7 @@ const LIVE = (() => {
       if (S[id].old) { S[id].old.style.width = S[id].f.style.width; S[id].old.style.display = id === active ? '' : 'none'; }
       marks(S[id]);
     }
+    drawState();
     document.getElementById('fchg').textContent = st ? changeInfo(st) : '';
     document.body.classList.toggle('oldview', !!st?.oldShown);
     if (histEl.classList.contains('open') && histEl.dataset.id !== active) histEl.classList.remove('open');
@@ -1503,7 +1515,7 @@ const LIVE = (() => {
 
   function select(st, id, scroll) {
     // what is written in the field of another comment is saved first
-    if (st.editing && st.editing.id !== id) commit(st, st.f.contentDocument.getElementById('ed')?.value ?? st.editing.text ?? '');
+    if (st.editing && st.editing.id !== id) commit(st);
     if (id !== st.sel) st.selFolded = false;
     st.sel = id;
     st.item = null;
@@ -1682,6 +1694,7 @@ const LIVE = (() => {
   }
 
   function newComment(st, kind, text, anchor, extra = {}) {
+    if (st.editing) commit(st);   // what is in the open field of another comment
     const a = { id: 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind, text, comment: '',
                 created: now(), anchor, replies: [], ...extra };
     st.annots.push(a);
@@ -1694,34 +1707,37 @@ const LIVE = (() => {
     draw();
   }
 
+  function focusField(st) { home(st)?.querySelector('#ed')?.focus({ preventScroll: true }); }
+
   function reply(st, a) {
+    if (st.editing?.id === a.id) { focusField(st); return; }
+    if (st.editing) commit(st);   // what is in the open field of another comment
     const replies = a.replies || [], last = replies.at(-1);
     // what the author said last, and whether a --wait has shown it to the assistant since
     const mine = last ? (!last.from ? last : null) : a;
-    st.editing = unseen(a) ? { id: a.id, mode: mine === a ? 'comment' : 'edit', text: mine === a ? a.comment : mine.text }
+    st.editing = unseen(a) ? { id: a.id, mode: mine === a ? 'comment' : 'edit', text: mine === a ? a.comment : mine.text, at: mine.at }
                            : { id: a.id, mode: 'reply', text: '' };
     st.selFolded = false;
     draw();
   }
 
-  function commit(st, text) {
-    const e = st.editing, a = st.annots.find(x => x.id === e.id);
+  function commit(st) {
+    const e = st.editing, a = st.annots.find(x => x.id === e.id), text = (e.text || '').trim();
     st.editing = null;
     if (a) {
-      text = text.trim();
+      const said = e.mode === 'edit' && a.replies.find(r => r.at === e.at);
       if (e.mode === 'new' || e.mode === 'comment') a.comment = text;
-      else if (e.mode === 'edit') {
-        if (text) a.replies.at(-1).text = text; else a.replies.pop();
-      } else if (text) {
+      else if (said && text) said.text = text;
+      else if (said) a.replies = a.replies.filter(r => r !== said);
+      else if (text) {
         a.replies = [...(a.replies || []), { text, at: now() }];
         // an answer opens a comment that was done; false and not removed, so the server does not put the mark back
         if (a.done) { a.done = false; delete a.done_at; st.looked[a.id] = outside(a); sset(st, 'seen', st.looked); }
       }
     }
     // the field goes at once, so that a key pressed while the comment is saved is a key of the page
-    draw();
+    save(st);
     st.f.contentWindow.focus();
-    return save(st);
   }
 
   function cancel(st) {
@@ -1759,11 +1775,16 @@ const LIVE = (() => {
     draw();
   }
 
-  // Ctrl+Enter: the comments are saved already; the answers go with the hand-over
+  // Ctrl+Enter: the answers go with the hand-over, once the comments are saved
   async function handOver(st) {
-    const ta = st.f.contentDocument.getElementById('ed');
-    if (st.editing) await commit(st, ta ? ta.value : st.editing.text || '');
+    if (st.editing) commit(st);
     if (st.oldShown) { toast('the old page is read only · gb goes back', true); return; }
+    await st.comments.handOver(() => handOverNow(st), why => toast('Not handed over: the comments are ' + why, true),
+                               JSON.stringify(answers(st.f.contentDocument)));
+  }
+
+  // returns whether it worked
+  async function handOverNow(st) {
     const got = answers(st.f.contentDocument), n = Object.keys(got).length;
     // the words of the page as the reader sees it now: the next round's m compares with them
     const text = wordsOf(st.f.contentDocument).map(w => w.raw).join(' ');
@@ -1785,6 +1806,7 @@ const LIVE = (() => {
       const what = [open && `${open} open comment(s)`, n && `${n} answer(s)`].filter(Boolean).join(' and ');
       toast(!j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --live --wait'
             : what ? `Handed over ${what}` : 'Handed over, but there is no open comment and no named field');
+      return true;
     } catch (e) { toast('Not handed over: ' + (e.message || 'the server is not responding'), true); }
   }
 
@@ -1828,7 +1850,7 @@ const LIVE = (() => {
       else if (e.key === '/') hq.focus();
       return !e.ctrlKey && !e.altKey;
     }
-    if (e.ctrlKey && !e.altKey && e.key === 'Enter') { handOver(st); return true; }
+    if (e.ctrlKey && !e.altKey && e.key === 'Enter') { if (!e.repeat) handOver(st); return true; }
     // Ctrl + / - / 0: zoom around the middle, or back to 100 %; never the browser's own zoom
     if (e.ctrlKey && !e.altKey && ['+', '=', '-', '0'].includes(e.key) && !picture(st.t)) {
       setZoom(st, e.key === '0' ? 1 : zoomOf(st) * (e.key === '-' ? 1 / ZSTEP : ZSTEP));
@@ -1888,6 +1910,7 @@ const LIVE = (() => {
         return true;
       case 'd':
         if (!a) return false;
+        if (st.editing?.id === a.id) st.editing = null;
         st.undo.push(a);
         st.annots = st.annots.filter(x => x !== a);
         st.sel = null;
@@ -1927,8 +1950,9 @@ const LIVE = (() => {
   // a live page was loaded (again): read its comments and place them
   async function attach(f, t) {
     const st = S[t.id] = S[t.id] || { annots: [], undo: [], rounds: [], allOpen: false, flip: new Set(), selFolded: false,
-                                      archive: false, noHl: false, looked: null, filed: [], chgOpen: false };
+                                      archive: false, noHl: false, looked: {}, filed: [], chgOpen: false };
     Object.assign(st, { t, f, where: {}, pointer: null, drawing: null });
+    st.comments ||= storeOf(st);
     // the page was loaded again: what was marked on the old one is gone, and the old page of gb with it
     st.old?.remove();
     Object.assign(st, { old: null, oldShown: null, changes: null, item: null, texts: {}, comparing: false });
@@ -1992,18 +2016,13 @@ const LIVE = (() => {
     w.addEventListener('jd-mark', e => { if (e.detail?.id) select(st, e.detail.id, false); });
     w.addEventListener('jd-view', () => marks(st));
     w.addEventListener('jd-ready', () => marks(st));
-    await Promise.all([load(st), loadRounds(st)]);
-    // on the first run everything that is there counts as looked at
-    if (!st.looked) {
-      st.filed = sget(st, 'filed', []);
-      st.looked = sget(st, 'seen', null);
-      if (!st.looked) { st.looked = {}; for (const a of st.annots) st.looked[a.id] = outside(a); sset(st, 'seen', st.looked); }
-    }
-    place(st);
+    st.comments.load();
+    await Promise.all([st.comments.settled(), loadRounds(st)]);
+    place(st, st.comments.loaded);
     showNews(st);
     draw();
     // plots and other content that scripts draw a moment later
-    setTimeout(() => { place(st); draw(); }, 1500);
+    setTimeout(() => { if (st.f === f && S[t.id] === st) { place(st, st.comments.loaded); draw(); } }, 1500);
     // the marks of the changes stay on when the page is loaded again
     const kind = st.chgKind ?? sget(st, 'changes', '');
     if (kind) {
@@ -2013,22 +2032,15 @@ const LIVE = (() => {
   }
 
   // the comments were changed from outside (a reply of the assistant)
-  async function refresh(id) {
-    const st = S[id];
-    if (!st) return;
-    const before = st.annots.filter(a => isNew(st, a)).length;
-    await load(st);
-    place(st);
-    showNews(st);
-    draw();
-    const n = st.annots.filter(a => isNew(st, a)).length;
-    if (n > before && !st.editing) toast(`${n} new ${n > 1 ? 'replies' : 'reply'} — n goes to the next one`);
-  }
+  function refresh(id) { S[id]?.comments.load(); }
 
-  function forget(id) { S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
+  function forget(id) { S[id]?.comments.stop(); S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
 
   // the page moves under the marks when its layout changes (a plot is drawn, a window resized)
   setInterval(() => { const st = S[active]; if (st) marks(st); }, 1000);
 
-  return { attach, key, refresh, draw, forget };
+  // whether a comment of the page is not saved yet
+  const unsaved = id => !!S[id]?.comments.unsaved;
+
+  return { attach, key, refresh, draw, forget, unsaved };
 })();

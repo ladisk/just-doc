@@ -285,6 +285,28 @@ A comment can have `replies`, a list of entries with `text`, the time `at` and
 the window. `done` marks a comment as done, and `done_at` holds when. `seen`
 lists the times a `just-doc --wait` showed the comment to the assistant.
 
+### Saving
+
+A window sends what you changed, and just-doc puts it into the file comment by
+comment: a reply of the assistant, or a comment written in another window or on
+another machine, stays. When saving fails (just-doc stopped, the connection to
+the other machine is gone), the window says "not saved yet, trying again" in
+red and goes on trying until it works. What is not saved yet is also kept in the
+browser, so that it outlasts a reload of the window. `Ctrl+Enter` waits until
+everything is saved; when that fails it says so and hands nothing over. A
+comments file that cannot be read is reported in the same place and is never
+overwritten.
+
+For a program that saves comments itself: `POST /api/annotations?d=ID` takes
+`annots`, the whole list, and optionally `changed`, the comments that were added
+or changed, `deleted`, the ids of removed ones, and `edits`, which says for the
+id of each changed comment what was changed: `{"fresh": false, "fields":
+["comment"], "replies": ["2026-01-01T10:00:00.000Z"]}` (`fresh`: it is new;
+`replies`: the times of your replies that were added, changed or removed). With
+`changed` everything else in the file stays, the same request again changes
+nothing, and the answer has the merged list in `annots`. Without it the list
+replaces the one in the file.
+
 ## Reviewing with a coding assistant
 
 A coding assistant (Claude Code, opencode, pi or any other that can run shell

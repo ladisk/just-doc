@@ -69,6 +69,8 @@
   kbd { font: 10.5px/15px ui-monospace, monospace; background: #303236; color: #b4b8bf; border-radius: 3px; padding: 0 4px; }
   iframe { position: absolute; left: var(--left); top: var(--bar); width: calc(100% - var(--left)); height: calc(100% - var(--bar)); border: 0; visibility: hidden; }
   iframe.on { visibility: visible; }
+  /* a page that sets no background is white, as in a browser */
+  iframe.live { background: #fff; }
   #toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); z-index: 40; background: #1f7a3a; color: #fff;
            padding: 10px 18px; border-radius: 6px; font-size: 15px; line-height: 1.4; box-shadow: 0 4px 16px rgba(0,0,0,.4); display: none; }
   #toast.err { background: #b00020; }
@@ -429,6 +431,7 @@ function sync(msg) {
   for (const t of tabs) {
     if (frames[t.id]) continue;
     const f = frames[t.id] = document.createElement('iframe');
+    f.classList.toggle('live', !!t.live);
     // a live page comes from its own folder, so that its relative links work
     // a page of another machine comes through the server here (t.src, /remote/)
     f.src = t.src || (t.live ? `live/${t.id}/${encodeURIComponent(t.name)}` : 'view?d=' + t.id);

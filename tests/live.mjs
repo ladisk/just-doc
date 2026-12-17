@@ -1662,6 +1662,8 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
 <script>window.render = () => document.getElementById('box').innerHTML = '<p>Alpha beta gamma delta</p>'; setTimeout(render, 2500);</script>`,
       [quote('Alpha beta'), quote('Inner words', 'inner'), quote('Low words', 'low'), quote('Other words', 'other')]);
     const bytes = () => readFileSync(json, 'utf8'), first = bytes();
+    check('a page that sets no background is white, as in a browser',
+      (await ev(`return w.getComputedStyle(d.body).backgroundColor`)) === 'rgba(0, 0, 0, 0)' && (await top(`return getComputedStyle(document.querySelector('iframe.on')).backgroundColor`)) === 'rgb(255, 255, 255)');
     check('follow: what a script draws seconds after the load gets its mark at once', !!(await until(() => ev(`return !!d.querySelector('#box p')`), 8000, 20)) && !!(await until(async () => (await ev(`return ${off('k0', '#box p')}`)) < 3, 700, 50)));
     await until(() => top(`return document.querySelectorAll('#list .it').length === 4`), 3000);
     check('follow: the list does not call it lost', (await lost()) === 0);

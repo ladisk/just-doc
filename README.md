@@ -1153,7 +1153,8 @@ when just-doc stops. A PDF (also one
 made from markdown) of the other machine is shown in the viewer here, as a tab
 named `work2: deck.pdf`: the PDF, its comments, the export and Ctrl+Enter go
 to the just-doc there, so a `just-doc deck.pdf --wait` on `work2` gets the
-comments. For `--list` and `--doc` the just-doc there must be a version that has them. With `--hc-machine ""` the terminal is one of this
+comments. While the other machine does not answer, its tabs are dimmed and say
+`offline`; a tab that could not be loaded meanwhile loads by itself when the machine answers again. For `--list` and `--doc` the just-doc there must be a version that has them. With `--hc-machine ""` the terminal is one of this
 machine, so a key binding can always pass `$HC_FOCUSED_MACHINE`:
 
 ```bash

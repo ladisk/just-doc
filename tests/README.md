@@ -106,7 +106,9 @@ page or a PDF viewer has the focus, a click on a chip too; `--hc-terminal` and
 a new document show their group; the last tab closed drops the group; two equal
 labels get the terminal id; a group of another machine (through
 `tests/fake-ssh.py`) is `work2: thesis`, a `--wait` there lights its tab here,
-also with no window open; an update keeps the groups. Ports 8981
+also with no window open; an update keeps the groups. When that machine does not answer, its tab
+says `offline` and keeps its page; a page that failed to load is loaded again when the machine
+is back, but not while something is typed. Ports 8981
 and 8982, debugging port 9381 (`GROUPS_PORT`, `GROUPS_CDP_PORT`); `SHOTS` is a
 folder for screenshots.
 

@@ -47,7 +47,9 @@ try {
   writeFileSync(join(conf, 'just-doc', 'config.json'), JSON.stringify({
     ssh: `python3 ${join(repo, 'tests', 'fake-ssh.py')}`,
     machines: { work2: { target: 'fakehost', 'just-doc': `${jdbin} --port ${RP}` } } }));
-  const env = (term, extra = {}) => ({ ...process.env, PATH: `${noHc}:${process.env.PATH}`, XDG_CACHE_HOME: join(tmp, 'cache'),
+  const sshState = join(tmp, 'ssh');   // files in it break the network of the other machine
+  mkdirSync(sshState);
+  const env = (term, extra = {}) => ({ ...process.env, FAKE_SSH_STATE: sshState, PATH: `${noHc}:${process.env.PATH}`, XDG_CACHE_HOME: join(tmp, 'cache'),
     XDG_CONFIG_HOME: conf, HC_TERMINAL_ID: term, WAYLAND_DISPLAY: '', DISPLAY: '', ...extra });
   const run = (term, file, ...args) => spawnSync(jdbin, [file, ...args, '--port', String(SP), '--no-window'], { env: env(term), encoding: 'utf8', timeout: 60000 });
   const base = `http://127.0.0.1:${SP}`;
@@ -233,6 +235,33 @@ try {
   rwait2.kill();
   await sleep(500);
   await cmd('Page.navigate', { url: base + '/' });
+
+  // 9b. the other machine does not answer: its tab says so, and is loaded again by itself when it is back
+  await until(() => top(`return !!frames[tabs.find(t => t.name.includes('r.html')).id].contentDocument.querySelector('h1')`), 15000);
+  const rtabs = e => top(`const t = tabs.find(t => t.name.includes('r.html')), f = frames[t.id], tab = [...document.querySelectorAll('.tab')].find(e => e.dataset.name.includes('r.html')); ${e}`);
+  await top(`show(tabs.find(t => t.name.includes('r.html')).id); return 1`);
+  check('a machine that answers: no "offline" on its tab', !(await rtabs(`return !!tab.querySelector('em')`)));
+  const off = () => rtabs(`const e = tab.querySelector('em.offline'); return !!e && e.textContent === 'offline' && getComputedStyle(tab.querySelector('.nm')).opacity < 1`);
+  const cutOff = () => { for (const f of ['down', 'cut']) writeFileSync(join(sshState, f + '-fakehost'), ''); };
+  const back = () => { for (const f of ['down', 'cut']) rmSync(join(sshState, f + '-fakehost'), { force: true }); };
+  cutOff();
+  check('a machine that does not answer: its tab says "offline", the name is dimmed', !!(await until(off, 60000)));
+  check('the page that was loaded stays, the tabs of this machine say nothing', await rtabs(`return !!f.contentDocument.querySelector('h1')`) && !(await top(`return tabs.some(t => t.offline && !t.name.includes('r.html'))`)));
+  await shot('tab-offline.png');
+  // the page is loaded again meanwhile and fails; a field of the window is written in when the machine is back
+  await rtabs(`f.contentWindow.location.reload(); return 1`);
+  const failedPage = () => rtabs(`return f.contentDocument?.readyState === 'complete' && !f.contentDocument.querySelector('h1') && /work2/.test(f.contentDocument.body.textContent)`);
+  check('loaded while the machine is away, the tab shows the error', !!(await until(failedPage, 60000)));
+  await shot('tab-offline-error.png');
+  await cmd('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await top(`const i = document.createElement('input'); i.id = 'probe'; document.body.append(i); i.focus(); return 1`);
+  back();
+  check('it answers again: "offline" goes', !!(await until(async () => !(await off()), 60000)));
+  await sleep(2500);
+  const typed = await top(`return [document.activeElement.id, document.hasFocus(), typing()].join()`);
+  check('a page that failed waits while something is typed', !!(await failedPage()) && typed === 'probe,true,true', typed);
+  await top(`document.getElementById('probe').remove(); return 1`);
+  check('and is loaded again by itself after that', !!(await until(() => rtabs(`return !!f.contentDocument.querySelector('h1') && !!f.contentDocument.getElementById('__jd_marks')`), 15000)));
 
   // 10. a restart keeps the groups
   const before = JSON.stringify((await groups()).map(g => [g.id, g.label, g.count]));

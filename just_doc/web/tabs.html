@@ -63,6 +63,9 @@
   .tab em, .grow em { flex: none; font-style: normal; font-size: 10px; font-weight: 600; line-height: 14px; padding: 0 6px;
                       border-radius: 8px; color: #79a8ff; box-shadow: inset 0 0 0 1px #79a8ff; }
   .tab em.stale { color: #ffb347; box-shadow: inset 0 0 0 1px #ffb347; }
+  /* the other machine does not answer (grey) */
+  .tab em.offline { color: #9a9fa7; box-shadow: inset 0 0 0 1px #6b7078; }
+  .tab.off .nm { opacity: .5; }
   kbd { font: 10.5px/15px ui-monospace, monospace; background: #303236; color: #b4b8bf; border-radius: 3px; padding: 0 4px; }
   iframe { position: absolute; left: var(--left); top: var(--bar); width: calc(100% - var(--left)); height: calc(100% - var(--bar)); border: 0; visibility: hidden; }
   iframe.on { visibility: visible; }
@@ -233,6 +236,7 @@ try { known = JSON.parse(sessionStorage.getItem('known')) || []; } catch {}
 const fresh = {};    // document id -> it was opened while you were writing, and not shown yet
 const stale = {};    // document id -> its file was changed; the new version waits until the comment is written
 window.tabStale = (id, on) => { if (!!stale[id] !== on) { stale[id] = on; draw(); } };
+const off = {};      // document id -> whether the machine it is on did not answer in the last list
 const given = {};    // document id -> the new version of a PDF that its viewer has read: {data, file}
 window.giveFile = (id, data, file) => { given[id] = { data: new Uint8Array(data), file }; };
 window.takeFile = id => { const g = given[id]; delete given[id]; return g; };
@@ -363,6 +367,12 @@ function draw() {
     if (ext) tab.append(el('i', t.live ? '' : 'doc', ext.toLowerCase() === 'markdown' ? 'md' : ext));
     tab.append(el('span', 'nm', ext ? t.name.replace(/\.[A-Za-z0-9]{1,5}$/, '') : t.name));
     if (fresh[t.id]) tab.append(el('em', '', 'new'));
+    if (t.offline) {
+      tab.classList.add('off');
+      const s = el('em', 'offline', 'offline');
+      s.title = 'the other machine does not answer; it is asked again all the time';
+      tab.append(s);
+    }
     if (stale[t.id]) {
       const s = el('em', 'stale', 'newer version');
       s.title = 'the file was changed; the new version shows when the comment you are writing is closed';
@@ -424,6 +434,8 @@ function sync(msg) {
     f.src = t.src || (t.live ? `live/${t.id}/${encodeURIComponent(t.name)}` : 'view?d=' + t.id);
     f.onload = () => {
       if (t.live && !away(f)) livePage(f, t);
+      // asked before the machine answered again, and failed after it
+      if (t.live && failed(f)) setTimeout(() => mend(t.id), 3000);
       // the keyboard stays in a field of this window: the card of a page that is zoomed out, the filter of the help
       if (active === t.id && !isField(document.activeElement)) f.contentWindow.focus();
     };
@@ -469,6 +481,8 @@ function syncTab(t) {
   revs[t.id] = t.rev;
   files[t.id] = t.file;
   if (!t.live) { waits[t.id] = t.waiting; pending[t.id] = t.pending; }
+  if (off[t.id] && !t.offline) mend(t.id);
+  off[t.id] = t.offline;
   // the file itself was changed: load the document again
   if (file) newVersion(t);
   if (t.live) { if (rev) LIVE.refresh(t.id); return; }
@@ -476,6 +490,20 @@ function syncTab(t) {
   // comments that were changed from outside (a reply): the viewer reads them again
   if (rev) f.contentWindow.reloadAnnots?.();
   if (waiting) f.contentWindow.showNews?.();
+}
+
+// whether a tab shows no document, as the other machine did not answer when it was loaded: the server
+// said 502 for a live page, the viewer of a PDF says it, or the frame has an error page of the browser
+function failed(f) {
+  const d = f.contentDocument;
+  return !d || f.contentWindow.performance.getEntriesByType('navigation')[0]?.responseStatus === 502 || !!d.getElementById('loaderror');
+}
+// the other machine answers again: load such a tab again, once nothing is being typed
+function mend(id) {
+  const f = frames[id], t = tabs.find(t => t.id === id);
+  if (!f || !t || t.offline || !failed(f)) return;
+  if (typing()) { setTimeout(() => mend(id), 1000); return; }
+  if (away(f)) f.src = f.src; else f.contentWindow.location.reload();
 }
 
 // the file of a document was changed: show the new version, or wait until the open comment is written
@@ -487,7 +515,7 @@ function newVersion(t) {
   tabStale(t.id, LIVE.writing(t.id));
   if (stale[t.id]) return;
   // a live page keeps its scroll position and what you filled in
-  f.dataset.scroll = JSON.stringify([w.scrollX, w.scrollY]);
+  if (!failed(f)) f.dataset.scroll = JSON.stringify([w.scrollX, w.scrollY]);
   holdFields(f, t);
   w.location.reload();
 }
@@ -636,6 +664,16 @@ function focusHeld(f, t) {
 // sent anywhere.
 function livePage(f, t) {
   const w = f.contentWindow;
+  w.addEventListener('keydown', e => {
+    if (!failed(f) && LIVE.key(e, t.id)) { e.preventDefault(); e.stopPropagation(); return; }
+    const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
+    const key = !typing && !e.ctrlKey && !e.altKey && (e.key === 'H' || e.key === 'L') ? (e.key === 'H' ? 'ArrowLeft' : 'ArrowRight')
+              : e.altKey && !e.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 's'].includes(e.key) ? e.key
+              : e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'w' ? 'w' : '';
+    if (key && window.tabKey(key)) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  // an error in place of the page: it has no comments and no fields
+  if (failed(f)) return;
   if (f.dataset.scroll) { w.scrollTo(...JSON.parse(f.dataset.scroll)); delete f.dataset.scroll; }
   w.addEventListener('submit', e => e.preventDefault(), true);
   // a change by a script counts only when it follows something you did (a slider made of other elements)
@@ -652,14 +690,6 @@ function livePage(f, t) {
   });
   fillFields(t.id, w.document);
   focusHeld(f, t);
-  w.addEventListener('keydown', e => {
-    if (LIVE.key(e, t.id)) { e.preventDefault(); e.stopPropagation(); return; }
-    const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
-    const key = !typing && !e.ctrlKey && !e.altKey && (e.key === 'H' || e.key === 'L') ? (e.key === 'H' ? 'ArrowLeft' : 'ArrowRight')
-              : e.altKey && !e.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 's'].includes(e.key) ? e.key
-              : e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'w' ? 'w' : '';
-    if (key && window.tabKey(key)) { e.preventDefault(); e.stopPropagation(); }
-  }, true);
   LIVE.attach(f, t);
 }
 

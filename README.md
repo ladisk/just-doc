@@ -20,6 +20,7 @@ just-doc book.pdf --reply 2 "text"   # add a reply to comment 2
 just-doc --hc-terminal t12 # bring the window up with the last document from hc terminal t12
 just-doc book.pdf --line 120 --tex ch.tex   # jump to the place of line 120 of ch.tex (SyncTeX)
 just-doc --guide           # how a coding assistant reviews a document with you
+just-doc --install-desktop # add just-doc to "Open with" in file managers (Linux)
 ```
 
 ## Install
@@ -36,6 +37,11 @@ To try it without installing: `uvx --from git+https://github.com/ladisk/just-doc
 
 Needs Python 3.9 or newer; the only dependency is `pypdf`, used for the export. The window is a Chromium, Brave or
 Chrome app window if one is installed, otherwise a tab in the default browser.
+
+On Linux, `just-doc --install-desktop` writes `just-doc.desktop` to the user's applications folder, so file managers
+offer just-doc under "Open with" for PDF, markdown and HTML files. The default programs for these files stay as they
+are. Run it again if the `just-doc` command moves. Started from an application launcher, without a file, it brings
+back the documents of the last time; when there are none, nothing opens.
 
 ### Start, stop and the documents kept
 
@@ -101,7 +107,6 @@ While a `just-doc --wait` waits on it, it is not restarted: the command prints
 one line saying so and is done by the old just-doc, or ends with that line when
 the old one cannot do it. The update follows when the `--wait` ends and no
 other `--wait` starts within a few seconds.
-
 ## Keys
 
 | key | action |

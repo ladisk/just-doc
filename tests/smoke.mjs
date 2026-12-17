@@ -407,6 +407,130 @@ try {
     await top(`show(tabs.find(t => t.name === 'report.md').id); return 1`);
   }
 
+  // ---- pages: the place in the document, pages that are gone for one build, pages of different sizes ----
+  {
+    // a PDF made here: pages [{ w, h, turn, text: [[x, y, text]], link }], positions in points from the top
+    // left corner of the page as it is shown; turn: the page is stored on its side (/Rotate 90)
+    const pdfOf = pages => {
+      const out = [], n = pages.length, id = i => 4 + 2 * i;
+      out.push('<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => id(i) + ' 0 R').join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+      pages.forEach((p, i) => {
+        const body = 'BT ' + p.text.map(([x, y, t]) => p.turn ? `/F 12 Tf 0 1 -1 0 ${y} ${x} Tm (${t}) Tj` : `/F 12 Tf 1 0 0 1 ${x} ${p.h - y} Tm (${t}) Tj`).join(' ') + ' ET';
+        const link = p.link ? ` /Annots [<< /Type /Annot /Subtype /Link /Rect [${p.link[0]} ${p.h - p.link[1] - 14} ${p.link[0] + 100} ${p.h - p.link[1]}] /Dest [${id(p.link[2] - 1)} 0 R /XYZ 0 ${p.link[3]} 0] >>]` : '';
+        out.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${p.turn ? `${p.h} ${p.w}` : `${p.w} ${p.h}`}]${p.turn ? ' /Rotate 90' : ''} /Resources << /Font << /F 3 0 R >> >> /Contents ${id(i) + 1} 0 R${link} >>`,
+          `<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+      });
+      let s = '%PDF-1.4\n'; const at = [];
+      out.forEach((o, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+      const xref = s.length;
+      return s + `xref\n0 ${out.length + 1}\n0000000000 65535 f \n${at.map(a => String(a).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${out.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+    };
+    const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
+    // JS in the viewer that is shown, and its keys
+    const view = async e => (await cmd('Runtime.evaluate', { expression: `(async()=>{const f=document.querySelector('iframe.on'); if(!f||!f.contentDocument) return null; const w=f.contentWindow, d=w.document, F=f.getBoundingClientRect(); ${e}})()`, returnByValue: true, awaitPromise: true })).result?.value;
+    const press = (k, o = {}) => view(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, ...${JSON.stringify(o)} })); return 1`);
+    const open = async (file, pages) => {
+      writeFileSync(file, pdfOf(pages));
+      spawnSync('uv', ['run', '--project', repo, 'just-doc', file, '--port', String(SP), '--no-window'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+      await until(() => top(`return document.querySelector('.tab.on')?.dataset.name === ${JSON.stringify(file.split('/').at(-1))}`), 8000);
+      await until(() => view(`return w.__ready && d.querySelectorAll('.textLayer span').length > 0`), 15000);
+    };
+    const rebuild = async (file, pages) => {
+      await view(`w.stay = 1; return 1`);
+      writeFileSync(file, pdfOf(pages));
+      await until(() => view(`return !w.stay && w.__ready && d.querySelectorAll('.textLayer span').length > 0`), 15000);
+      await sleep(400);
+    };
+    const pno = () => view(`return +d.getElementById('pno').value`), at = () => view(`return w.scrollY`);
+    const writeComment = async text => {
+      await until(() => view(`return d.getElementById('etext').offsetParent !== null`), 3000);
+      await view(`const t = d.getElementById('etext'); t.value = ${JSON.stringify(text)}; t.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 1`);
+    };
+    const saved = file => { try { return JSON.parse(readFileSync(file.replace(/pdf$/, 'comments.json'), 'utf8')).annots; } catch { return []; } };
+
+    // low pages in a high window
+    await cmd('Emulation.setDeviceMetricsOverride', { width: 1500, height: 1400, deviceScaleFactor: 1, mobile: false });
+    const slides = join(tmp, 'slides.pdf');
+    const deck = (n, tag = '') => Array.from({ length: n }, (_, i) => ({ w: 363, h: 272, text: [[40, 60, `Slide ${i + 1} ${tag}`], [40, 120, `words of slide ${i + 1}`]] }));
+    await open(slides, deck(12));
+    await press('5'); await press('G'); await sleep(200);
+    const five = [await pno(), await at()];
+    await rebuild(slides, deck(12, 'a')); await rebuild(slides, deck(12, 'b'));
+    check('pages: low pages: the page jumped to and the place stay over rebuilds', five[0] === 5 && (await pno()) === 5 && (await at()) === five[1], `${five} -> ${await pno()},${await at()}`);
+    const went = [];
+    for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowRight']) { await press(k); await sleep(150); went.push(await pno()); }
+    await press('G'); await sleep(200); went.push(await pno());
+    for (const k of ['ArrowLeft', 'ArrowLeft', 'ArrowRight']) { await press(k); await sleep(150); went.push(await pno()); }
+    check('pages: low pages: the arrow keys go one page each, also at the end', went.join() === '4,5,6,12,11,10,11', went.join());
+    check('pages: low pages: every page in the window is drawn', !!(await until(() => view(`return [...d.querySelectorAll('.pg')].filter(p => { const r = p.getBoundingClientRect(); return r.bottom > 0 && r.top < w.innerHeight; }).every(p => p.querySelector('canvas'))`), 5000)));
+
+    // any place, the zoom, the selected comment with its card
+    await press('r');
+    const dot = await view(`const r = d.querySelectorAll('.pg')[10].getBoundingClientRect(); return [F.left + r.left + 200, F.top + r.top + 150]`);
+    await mouse('mousePressed', ...dot); await mouse('mouseReleased', ...dot);
+    await writeComment('on slide eleven');
+    const pin = await until(() => saved(slides)[0], 5000), kept = JSON.stringify(pin?.rects);
+    check('pages: a point is stored in points of its page', pin?.rects[0].p === 11 && Math.abs(pin.rects[0].x - 200 / 1.5) < 1 && Math.abs(pin.rects[0].y - 100) < 1, kept);
+    await press('Escape'); await press('n'); await press('+'); await sleep(400);
+    await view(`w.scrollTo(0, 1777); return 1`); await sleep(300);
+    const state = () => view(`return [w.scrollY, d.getElementById('zval').textContent, d.querySelector('#list .it.on')?.innerText.includes('on slide eleven'), !!d.querySelector('.pg .card')].join()`);
+    const was = await state();
+    await rebuild(slides, deck(12, 'c'));
+    check('pages: scroll, zoom, the selected comment and its card stay over a rebuild', /^1777,.*,true,true$/.test(was) && (await state()) === was, `${was} -> ${await state()}`);
+
+    // a build with fewer pages, then all of them again
+    const file = slides.replace(/pdf$/, 'comments.json'), before = readFileSync(file, 'utf8');
+    await rebuild(slides, deck(4)); await sleep(600);
+    check('pages: a short build: the comment is shown at the end of the last page, the list says why',
+      await view(`return !!d.querySelectorAll('.pg')[3].querySelector('.hl .pin') && /p\\. 11 · page not in the document now/.test(d.getElementById('list').innerText)`), await view(`return d.getElementById('list').innerText`));
+    const ex = spawnSync('uv', ['run', '--project', repo, 'just-doc', slides, '--export'], { cwd: repo, env, encoding: 'utf8' });
+    check('pages: a short build can be exported', ex.status === 0, ex.stderr);
+    check('pages: a short build saves nothing', readFileSync(file, 'utf8') === before);
+    await rebuild(slides, deck(12, 'd')); await sleep(600);
+    check('pages: the comment is at its own place again when its page is back',
+      await view(`return !!d.querySelectorAll('.pg')[10].querySelector('.hl .pin') && !/not in the document/.test(d.getElementById('list').innerText)`) && JSON.stringify(saved(slides)[0].rects) === kept && readFileSync(file, 'utf8') === before);
+    await cmd('Emulation.clearDeviceMetricsOverride');
+
+    // a landscape page and a turned one in a portrait document
+    const mixed = join(tmp, 'mixed.pdf');
+    await open(mixed, [{ w: 595, h: 842, text: [[60, 100, 'Portrait page, go to the table']], link: [60, 88, 2, 300] },
+      { w: 842, h: 595, text: [[500, 400, 'landscape words here']] }, { w: 842, h: 595, turn: true, text: [[500, 400, 'turned words here']] }, { w: 595, h: 842, text: [[60, 700, 'last page']] }]);
+    const boxes = await view(`return [...d.querySelectorAll('.pg')].map(p => (p.offsetWidth / 1.5).toFixed(0) + 'x' + (p.offsetHeight / 1.5).toFixed(0)).join()`);
+    check('pages: each page has its own size', boxes === '595x842,842x595,842x595,595x842', boxes);
+    for (const [i, word] of [[1, 'landscape'], [2, 'turned']]) {
+      await view(`d.querySelectorAll('.pg')[${i}].scrollIntoView(); return 1`);
+      await until(() => view(`const p = d.querySelectorAll('.pg')[${i}]; return !!p.querySelector('canvas') && /${word}/.test(p.textContent)`), 8000);
+      // the left end of the drawn letters and of the selectable text, from the corner of the page, in points
+      const ink = await view(`const p = d.querySelectorAll('.pg')[${i}], b = p.getBoundingClientRect(), c = p.querySelector('canvas'), g = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let x = 1e9, y = 0; for (let k = 0; k < g.length; k += 4) if (g[k + 3] && g[k] < 100) { x = Math.min(x, k / 4 % c.width); y = Math.max(y, Math.floor(k / 4 / c.width)); }
+        const s = [...p.querySelectorAll('.textLayer span')].find(s => /${word}/.test(s.textContent)).getBoundingClientRect();
+        return [x / c.width * b.width / 1.5, y / c.height * b.height / 1.5, (s.left - b.left) / 1.5, (s.top - b.top) / 1.5, (s.bottom - b.top) / 1.5].map(Math.round)`);
+      check(`pages: ${word} page: the selectable text lies on the drawn one`, Math.abs(ink[0] - 500) < 4 && Math.abs(ink[2] - 500) < 4 && ink[1] > 390 && ink[3] < 400 && ink[4] > 396 && ink[4] < 412, ink.join());
+      const line = await view(`const r = [...d.querySelectorAll('.pg')[${i}].querySelectorAll('.textLayer span')].find(s => /${word}/.test(s.textContent)).getBoundingClientRect(); return [F.left + r.left + 1, F.left + r.right - 1, F.top + r.top + r.height / 2]`);
+      await mouse('mousePressed', line[0], line[2]);
+      for (let k = 1; k <= 5; k++) await mouse('mouseMoved', line[0] + (line[1] - line[0]) * k / 5, line[2]);
+      await mouse('mouseReleased', line[1], line[2]); await sleep(200);
+      await shot(`page-${word}-selected.png`);
+      await press('a'); await writeComment(`on the ${word} page`);
+      const a = await until(() => saved(mixed).find(a => a.comment === `on the ${word} page`), 5000), r = a?.rects[0];
+      check(`pages: ${word} page: a comment is stored in points from its top left corner`, a?.text === `${word} words here` && r.p === i + 1 && Math.abs(r.x - 500) < 4 && r.y > 380 && r.y < 400 && r.y + r.h > 396 && r.y + r.h < 412, JSON.stringify(a));
+      await sleep(300);
+      await shot(`page-${word}-comment.png`);
+      await press('Escape'); await press('Escape');
+    }
+    await press('g'); await press('g'); await sleep(300);
+    const link = await until(() => view(`const l = d.querySelector('.pg .lk div')?.getBoundingClientRect(); return l && l.top > 0 && [F.left + l.left + 10, F.top + l.top + 8]`), 5000);
+    await mouse('mousePressed', ...link); await mouse('mouseReleased', ...link); await sleep(400);
+    const to = await view(`return [+d.getElementById('pno').value, (w.scrollY + 160 - d.querySelectorAll('.pg')[1].offsetTop) / 1.5]`);
+    check('pages: a link to a place on the landscape page goes there', to?.[0] === 2 && Math.abs(to[1] - 295) < 2, String(to));
+    // the exported marks: in the coordinates of the PDF page, before it is turned
+    const out = spawnSync('uv', ['run', '--project', repo, 'just-doc', mixed, '--export'], { cwd: repo, env, encoding: 'utf8' });
+    const rects = spawnSync('uv', ['run', '--project', repo, 'python', '-c', `from pypdf import PdfReader
+for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pages[1:3]: print(*[round(float(v)) for a in p['/Annots'] for v in a.get_object()['/Rect']])`], { cwd: repo, encoding: 'utf8' });
+    const [flat, turned] = rects.stdout.trim().split('\n').map(l => l.split(' ').map(Number));
+    check('pages: exported marks are on the text of the landscape and the turned page', out.status === 0 && Math.abs(flat?.[0] - 500) < 4 && flat[1] > 183 && flat[3] < 215 && Math.abs(turned?.[1] - 500) < 4 && turned[0] > 380 && turned[2] < 412, rects.stdout + rects.stderr);
+  }
+
   // a file just-doc cannot show is refused; a PDF the window cannot show is not a silent success
   const runf = (file, ...a) => spawnSync('uv', ['run', '--project', repo, 'just-doc', file, ...a, '--port', String(SP), '--no-window'],
     { cwd: repo, env, encoding: 'utf8', timeout: 60000 });

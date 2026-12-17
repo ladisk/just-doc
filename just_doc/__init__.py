@@ -1220,6 +1220,18 @@ def export_path(doc):
     return doc.with_suffix(".commented.pdf")
 
 
+def on_page(page, x, y):
+    """Return where a stored position is in the coordinates of a PDF page.
+
+    Positions are measured from the top-left corner of the page as it is shown; PDF counts from
+    the bottom-left corner of the page before it is turned (/Rotate).
+    """
+    box = page.cropbox
+    left, bottom, right, top = (float(v) for v in (box.left, box.bottom, box.right, box.top))
+    return {0: (left + x, top - y), 90: (left + y, bottom + x),
+            180: (right - x, bottom + y), 270: (right - y, top - x)}[page.rotation % 360]
+
+
 def export(doc):
     """Write a copy of ``doc`` with the comments as standard PDF highlights.
 
@@ -1240,21 +1252,19 @@ def export(doc):
         by_page = {}
         for r in a["rects"]:
             by_page.setdefault(r["p"], []).append(r)
+        # a comment on a page that the document does not have now: a note at the top of the last page
+        gone = max(by_page) > len(writer.pages)
+        if gone:
+            by_page = {len(writer.pages): [{"x": 20, "y": 40, "w": 0, "h": 0}]}
         for k, (number, rects) in enumerate(sorted(by_page.items())):
-            # stored positions are measured from the top-left corner; PDF counts from the bottom-left
-            box = writer.pages[number - 1].cropbox
-            left, top = float(box.left), float(box.top)
-            quads, xs, ys = [], [], []
-            for r in rects:
-                x1, x2 = left + r["x"], left + r["x"] + r["w"]
-                y1, y2 = top - r["y"], top - r["y"] - r["h"]
-                quads += [x1, y1, x2, y1, x1, y2, x2, y2]
-                xs += [x1, x2]
-                ys += [y1, y2]
+            page = writer.pages[number - 1]
+            corners = [on_page(page, x, y) for r in rects for y in (r["y"], r["y"] + r["h"]) for x in (r["x"], r["x"] + r["w"])]
+            quads = [v for corner in corners for v in corner]
+            xs, ys = quads[::2], quads[1::2]
             bounds = (min(xs), min(ys), max(xs), max(ys))
-            if a.get("kind") == "pin":
+            if gone or a.get("kind") == "pin":
                 # a point: a sticky note whose icon stands just above and right of it
-                x, y = bounds[0], bounds[1]
+                x, y = corners[0]
                 annot = Text(rect=(x, y, x + 18, y + 18), text="")
                 annot[NameObject("/C")] = ArrayObject(FloatObject(v) for v in (0.94, 0.5, 0.0))
             elif a.get("kind") == "box":
@@ -1267,7 +1277,8 @@ def export(doc):
                     annot[NameObject("/Subtype")] = NameObject("/StrikeOut")
                     annot[NameObject("/C")] = ArrayObject(FloatObject(v) for v in (0.82, 0.0, 0.0))
             annot[NameObject("/T")] = author
-            said = [a["comment"]] + [f"{r.get('from') or author}: {r['text']}" for r in a.get("replies", [])]
+            said = [f"(on p. {a['rects'][0]['p']}, which the document does not have now)"] if gone else []
+            said += [a["comment"]] + [f"{r.get('from') or author}: {r['text']}" for r in a.get("replies", [])]
             if any(said) and k == 0:
                 annot[NameObject("/Contents")] = TextStringObject("\n\n".join(t for t in said if t))
             writer.add_annotation(page_number=number - 1, annotation=annot)

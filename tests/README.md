@@ -13,6 +13,10 @@ saved yet, does not hand over, and saves later, also after a reload; a double
 press of Ctrl+Enter hands over once. That nothing disturbs typing: a new version of
 the file and a document opened by a command wait while a comment is written, a
 broken new version leaves the old one shown, and `a` leaves the page as it was (`gb`).
+The pages of a PDF, with small PDFs the test writes itself: a rebuild keeps the page, the place on
+it, the zoom and the selected comment, also on low pages, where Left and Right go one page;
+a build with fewer pages moves no comment and saves nothing; pages of different sizes and turned
+pages have their own size, with the text, links, comments and the export in the right place.
 
 Needs Node 22 or newer, `uv`, `pandoc` and Chromium or Chrome. It uses a temp
 folder, its own cache, port 8961 and debugging port 9361 (`SMOKE_PORT`,

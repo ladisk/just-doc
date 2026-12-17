@@ -424,7 +424,8 @@ with `--reply` and given several times.
 
 When the file of an open document changes on disk (the markdown or HTML file
 was edited, the PDF was compiled again), the window loads it again by itself and
-stays on the page. It then looks for the text of every comment in the new
+stays at the same place of the page, with the zoom and the selected comment as
+they were. It then looks for the text of every comment in the new
 version:
 
 - Text that only moved, to another line or page, gets its highlight at the
@@ -436,8 +437,9 @@ version:
 - When the text around it is gone too, the comment keeps its old place and
   the list says "text not found". A short text, such as one word, is not
   looked for on other pages, because the same word stands in many places.
-- A comment on a page that the new version does not have (it got shorter)
-  goes to the end of the last page, also with "text not found".
+- A comment on a page that the new version does not have (it got shorter) is
+  shown at the end of the last page, and the list says "page not in the document
+  now". The file keeps its own place, so it is back there when the page is.
 
 While you write a comment, the document stays as it is: the tab gets an amber
 `newer version`, and the new version shows when the field of the comment is
@@ -529,7 +531,8 @@ toolbar turns purple and says which round it is. This view is read only;
 The comments are not stored in the PDF, so other viewers do not show them.
 `Ctrl+S` (or `--export`) writes `book.commented.pdf`: a copy of the PDF with
 every highlight, strike-through, rectangle, point (a sticky note) and comment as an ordinary PDF annotation, readable in Okular,
-Evince, Acrobat and others. The original PDF is never changed. The JSON file
+Evince, Acrobat and others. A comment on a page that the document does not have now
+is a sticky note at the top of the last page. The original PDF is never changed. The JSON file
 stays the working copy; export again after adding comments.
 
 ## LaTeX: comment → source line

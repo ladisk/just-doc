@@ -221,8 +221,8 @@
   html.dark #toast.err { background: #f7768e; }
 </style>
 <script>
-  // the same theme as the viewers: dark unless light was chosen with T; it follows a change in a viewer
-  const dark = () => document.documentElement.classList.toggle('dark', localStorage.getItem('theme') !== '"light"');
+  // the same theme as the viewers: light unless dark was chosen with T; it follows a change in a viewer
+  const dark = () => document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === '"dark"');
   dark();
   window.addEventListener('storage', e => { if (e.key === 'theme') dark(); });
 </script>

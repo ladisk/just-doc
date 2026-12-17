@@ -246,7 +246,7 @@
   html.dark .t.on, html.dark .hr.on { box-shadow: inset 3px 0 0 #f7768e; }
   html.dark .it.new { background: rgba(61, 89, 161, .3); box-shadow: inset 3px 0 0 #7aa2f7; }
   html.dark .it .l1, html.dark .it .l2.me b, html.dark #side h1 small, html.dark #toc h1 small, html.dark #hist h1 small,
-    html.dark .hh small, html.dark .hs, html.dark .t .n, html.dark .pg .card .h, html.dark .pg .card .k,
+    html.dark .hh small, html.dark .hs, html.dark .t .n, html.dark .t .num, html.dark .pg .card .h, html.dark .pg .card .k,
     html.dark .pg .card .yours, html.dark .pg .card .yours b, html.dark .pg .card .rep.mine b, html.dark .pg .card .was,
     html.dark .pg .card .ctx, html.dark .hi .ctx, html.dark #peek .h, html.dark #editor small { color: #737aa2; }
   html.dark .it .l1 .qq, html.dark .it .q, html.dark .hi i, html.dark .pg .card .rep.mine, html.dark #help td:first-child { color: #a9b1d6; }
@@ -269,8 +269,8 @@
   html.dark #editor textarea:focus { border-color: #7aa2f7; }
 </style>
 <script>
-  // the theme is shared by all tabs; dark unless light was chosen with T
-  if (localStorage.getItem('theme') !== '"light"') document.documentElement.classList.add('dark');
+  // the theme is shared by all tabs; light unless dark was chosen with T
+  if (localStorage.getItem('theme') === '"dark"') document.documentElement.classList.add('dark');
 </script>
 </head>
 <body>
@@ -2070,7 +2070,7 @@ function toggleTheme() {
   hint(dark ? 'dark theme' : 'light theme');
 }
 window.addEventListener('storage', e => {
-  if (e.key === 'theme') document.documentElement.classList.toggle('dark', e.newValue !== '"light"');
+  if (e.key === 'theme') document.documentElement.classList.toggle('dark', e.newValue === '"dark"');
 });
 function toggleHelp() {
   $('help').classList.toggle('open');

@@ -114,6 +114,7 @@ other `--wait` starts within a few seconds.
 | `gb` | show the page at the cursor as it was before the changes; `gb` or `Esc` goes back |
 | `gh` | history: the rounds so far, each with what you handed over, the answers and the changes; `Enter` shows the document as it was at the end of a round (see "Rounds and history") |
 | `Ctrl` `Enter` | hand the comments over to the `just-doc --wait` that is waiting for them; when none waits, just-doc wakes the assistant (see "Waking the assistant") |
+| `Q` | end the `just-doc --wait` of this document without handing anything over; it prints that you stopped it and exits with status 3 (see "Stopping a wait") |
 | `s` | strike through the selection: this text should be deleted |
 | `r` | draw a rectangle (for a figure, an equation or code) and comment on it; a click with no drag puts a point instead, for a place with no text |
 | `d` | delete the selected highlight or rectangle (click it first) |
@@ -385,7 +386,7 @@ you spoke last. A `Ctrl+Enter` pressed while nobody waits is kept for the next
 and is started again within 15 s, the `--wait` goes on; after `q` `y` it ends with
 status 1. With `--timeout 100` the command gives up after 100 seconds with
 exit status 2, for an assistant whose shell limits the run time; it then runs
-the command again.
+the command again. Exit status 3: you pressed `Q` (see "Stopping a wait").
 
 `--wait` and `--read` print one line, "the guide changed since you read it; run
 just-doc --guide", when the instructions of `--guide` changed since the assistant
@@ -440,6 +441,17 @@ page): the assistant session was told, it is busy and is told when it is done,
 or nobody could be told (no hc terminal, a plain shell, the terminal is gone,
 `hc send` failed) and you have to start `--wait`. For a document of another
 machine the just-doc there does this with its hc.
+
+### Stopping a wait
+
+`Q` in the window ends every `--wait` on the shown document without a
+hand-over. The command prints that the author stopped the wait, that nothing
+was handed over and that the comments stay in the file, and exits with status
+3 (with `--json`, a JSON object with `stopped: true`). The guide tells the
+assistant not to start the wait again. A `Q` between two polls of the command
+is not lost, and a `Q` does not stop a `--wait` that starts later. The light
+of the tab and the hc label change at once, and a comment you are writing is
+not touched. When nobody waits, `Q` only says so.
 
 ### When the document changes
 
@@ -939,6 +951,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 | `c` | hide or show the comment panel |
 | `Esc` | unselect the comment |
 | `Ctrl` `Enter` | hand the comments and the answers over to the `just-doc --live --wait` that waits; when none waits, just-doc wakes the assistant (see "Waking the assistant") |
+| `Q` | end the `just-doc --live --wait` of this page without handing anything over (see "Stopping a wait") |
 | `q` `y` | stop just-doc and close its windows |
 | `?` | show or hide the list of these keys; `/` filters it |
 

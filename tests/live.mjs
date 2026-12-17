@@ -1752,7 +1752,7 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
   }
 
 
-  // 13. Ctrl+Enter with nobody waiting wakes the assistant of the other machine
+  // 13. Ctrl+Enter with nobody waiting wakes the assistant of the other machine, Q stops its --wait
   {
     const sends = () => { try { return readFileSync(hcSends, 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')); } catch { return []; } };
     const agentIs = (term, st) => writeFileSync(join(hcState, 'get-' + term), JSON.stringify({ status: st ? { app: 'claude-code', state: st } : null }));
@@ -1760,6 +1760,7 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     const said = () => top(`const t = document.getElementById('toast'), f = document.querySelector('iframe.on'), g = f && f.contentDocument && f.contentDocument.getElementById('toast');
       return t.style.display === 'block' ? t.textContent : g && g.style.display === 'block' ? g.textContent : ''`);
     const ctrlEnter = () => ev(`d.activeElement && d.activeElement.blur(); d.body.dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true})); return 1`);
+    const bigQ = () => ev(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Q', shiftKey: true, bubbles: true})); return 1`);
     const remoteOpen = async (file, term, ...more) => {
       spawnSync(venv, [file, ...more, '--no-window', '--port', String(RP)], { env: { ...env(term), WAYLAND_DISPLAY: '', DISPLAY: '' }, stdio: 'ignore', timeout: 60000 });
       await until(async () => spawnSync(venv, ['--hc-terminal', term, '--print', '--port', String(RP)], { encoding: 'utf8' }).status === 0, 15000);
@@ -1820,6 +1821,24 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
       !!(await until(async () => /^Handed over, but telling the assistant session failed: start just-doc --live --wait$/.test(await said()), 8000)), await said());
     await shot('wake-live-failed.png');
     rmSync(join(hcState, 'fail'));
+    // Q on a live page: ends its --wait with status 3, leaves comments alone, a --wait started later is not stopped
+    agentIs('lw5', 'done');
+    const l5 = await localOpen('local stop.html', 'lw5');
+    await bigQ();
+    check('live page: Q with nobody waiting only says so', !!(await until(async () => /^Nobody is waiting; nothing to stop/.test(await said()), 4000)), await said());
+    const lw = spawn(venv, [l5.file, '--live', '--wait', '--no-window', '--port', String(SP)], { env: env('lw5'), stdio: ['ignore', 'pipe', 'pipe'] });
+    procs.push(lw);
+    let lout = ''; lw.stdout.on('data', c => lout += c); lw.stderr.on('data', c => lout += c);
+    let lcode = null; lw.on('exit', c => lcode = c);
+    await until(async () => (await tabsNow()).find(x => x.id === l5.id)?.waiting, 15000);
+    await sleep(1500);
+    check('live page: a Q from before did not stop a --wait that started later', lcode === null);
+    await shot('wake-live-waiting.png');
+    await bigQ();
+    check('live page: Q ends it with status 3', !!(await until(() => lcode === 3, 8000)) && /the author stopped the wait; nothing was handed over/.test(lout), `${lcode} ${lout}`);
+    check('live page: the window says so, and the tab is not lit', !!(await until(async () => /^Stopped the wait/.test(await said()), 4000))
+      && (await tabsNow()).find(x => x.id === l5.id).waiting === false);
+    await shot('stop-live.png');
 
     const rbefore = sends().length;
     // a live page of the other machine: an assistant that does not work is told there, with --live in the command
@@ -1857,6 +1876,28 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
       !!(await until(async () => /^Handed over: the assistant session is busy and is told when it is done/.test(await said()), 8000)), await said());
     agentIs('rw3', 'done');
     check('and once it is done it is told there', !!(await until(() => sends().length === rbefore + 2, 10000)) && sends().at(-1)[1].endsWith(`just-doc ${quote(pk)} --wait`), JSON.stringify(sends().slice(rbefore)));
+
+    // Q on a remote live page and a remote PDF ends the --wait there with status 3
+    for (const [file, term, more] of [[join(site, 'remote q.html'), 'rq1', ['--live']], [join(site, 'remote q.pdf'), 'rq2', []]]) {
+      if (file.endsWith('.html')) writeFileSync(file, page('q'));
+      else spawnSync(join(repo, '.venv', 'bin', 'python'), ['-c', 'import sys; from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(300, 200); w.write(sys.argv[1])', file]);
+      agentIs(term, 'done');
+      const qt = await remoteOpen(file, term, ...more);
+      if (!file.endsWith('.html')) await until(() => ev(`return w.__ready === true`), 15000);
+      const waiter = spawn(venv, [file, ...more, '--wait', '--no-window', '--port', String(RP)], { env: { ...env(term), WAYLAND_DISPLAY: '', DISPLAY: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      procs.push(waiter);
+      let out = ''; waiter.stdout.on('data', c => out += c); waiter.stderr.on('data', c => out += c);
+      let code = null; waiter.on('exit', c => code = c);
+      const what = file.endsWith('.html') ? 'remote live page' : 'remote PDF';
+      check(`${what}: its tab here is lit while the --wait waits there`, !!(await until(async () => (await tabsNow()).find(x => x.id === qt.id)?.waiting, 15000)));
+      await bigQ();
+      check(`${what}: Q ends the --wait there with status 3`, !!(await until(() => code === 3, 10000)) && /the author stopped the wait; nothing was handed over/.test(out), `${code} ${out}`);
+      check(`${what}: the window says so, and the light is off`, !!(await until(async () => /^Stopped the wait/.test(await said()), 5000))
+        && !!(await until(async () => (await tabsNow()).find(x => x.id === qt.id)?.waiting === false, 8000)), await said());
+      await bigQ();
+      check(`${what}: Q with nobody waiting there only says so`, !!(await until(async () => /^Nobody is waiting; nothing to stop/.test(await said()), 5000)), await said());
+      await shot('remote-stop-' + (file.endsWith('.html') ? 'live' : 'pdf') + '.png');
+    }
   }
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);

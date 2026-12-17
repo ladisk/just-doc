@@ -599,7 +599,7 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     check('the version after it is shown, the error gone', !!(await until(async () => await inBad(`return !w.stay && w.__ready === true && d.querySelectorAll('.pg').length === 1`) && (await load()) === '', 20000)), await load());
   }
 
-  // Ctrl+Enter with nobody waiting: the window says whether the assistant could be woken
+  // Ctrl+Enter with nobody waiting: the window says whether the assistant could be woken; Q stops a --wait
   {
     const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
     const sends = () => { try { return readFileSync(hcSends, 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')); } catch { return []; } };
@@ -609,6 +609,7 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     const saying = id => inTab(id, `const t = d.getElementById('toast'); return t.style.display === 'block' ? t.textContent : ''`);
     const newsOf = id => inTab(id, `return d.getElementById('news').textContent`);
     const handFrom = id => inTab(id, `d.activeElement && d.activeElement.blur(); d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })); return 1`);
+    const qIn = id => inTab(id, `d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Q', shiftKey: true, bubbles: true })); return 1`);
     const openHc = async (name, term) => {
       const file = join(tmp, name);
       writeFileSync(file, `# ${name}\n\nA document for the hand-over.\n`);
@@ -667,6 +668,27 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     check('hc send fails: the window says telling the assistant failed',
       !!(await until(async () => /^Handed over, but telling the assistant session failed: start just-doc --wait$/.test(await saying(fl.id)), 8000)), await saying(fl.id));
     await shot('wake-failed.png');
+
+    // Q: stops a --wait without a hand-over; with nobody waiting it only says so
+    agentIs('SQ', 'done');
+    const q = await openHc('hc-q.md', 'SQ');
+    const qAnnots = async () => JSON.stringify(await (await fetch(`${base}/api/annotations?d=${encodeURIComponent(q.id)}`)).json());
+    await qIn(q.id);
+    check('Q with nobody waiting says so', !!(await until(async () => /^Nobody is waiting; nothing to stop/.test(await saying(q.id)), 4000)), await saying(q.id));
+    const lateWaiter = spawn('uv', ['run', '--project', repo, 'just-doc', q.file, '--wait', '--port', String(SP), '--no-window'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    procs.push(lateWaiter);
+    let lateOut = ''; lateWaiter.stdout.on('data', c => lateOut += c); lateWaiter.stderr.on('data', c => lateOut += c);
+    let lateCode = null; lateWaiter.on('exit', c => lateCode = c);
+    check('the tab is lit while it waits', !!(await until(async () => (await tabNamed('hc-q.md'))?.waiting, 15000)));
+    await sleep(1500);
+    check('a Q from before did not stop it', lateCode === null);
+    const before = await qAnnots();
+    await qIn(q.id);
+    check('Q ends it with status 3 and the message', !!(await until(() => lateCode === 3, 8000)) && /the author stopped the wait; nothing was handed over/.test(lateOut), `${lateCode} ${lateOut}`);
+    check('and the window says it stopped it', !!(await until(async () => /^Stopped the wait/.test(await saying(q.id) || ''), 4000)), await saying(q.id));
+    check('the light is off and nothing was handed over', (await tabNamed('hc-q.md')).waiting === false && (await tabNamed('hc-q.md')).pending === false);
+    check('the comments are as they were', (await qAnnots()) === before);
+    await shot('stop-q.png');
   }
 
   check('no uncaught exceptions during the run', excs.length === 0, excs[0]);

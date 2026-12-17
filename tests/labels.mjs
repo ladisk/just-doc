@@ -1,6 +1,6 @@
 // Test of the hc labels: the just-doc server labels the hc terminal of its documents
 // (just-doc=live, just-doc=waiting, removed). It also tests what hc is asked when the author hands
-// comments over and nobody waits (the assistant is woken with `hc send`) and a
+// comments over and nobody waits (the assistant is woken with `hc send`) and the Q that stops a
 // --wait. See tests/README.md.
 //
 // hc is a fake on the PATH that notes its arguments (and answers `hc get` from files); the test
@@ -69,7 +69,7 @@ esac
   check('just-doc stopped', stopped);
 
 
-  // ---- waking the assistant (Ctrl+Enter with nobody waiting) ----
+  // ---- waking the assistant (Ctrl+Enter with nobody waiting) and Q (stop the wait) ----
   const post = (path, body = {}) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
   const tabs = async () => (await (await fetch(base + '/api/tabs')).json()).tabs;
   const tabOf = async key => (await tabs()).find(t => t.id === key);
@@ -197,6 +197,57 @@ esac
   await until(async () => (await tabOf(k10)).waiting);
   const h10 = await post(`/api/done?d=${k10}`);
   check('a --wait listens: nothing is sent', h10.listening === true && h10.wake === '' && await w10.done === 0 && sends().length === 7 && gets('L1') === 0, sends());
+
+  // Q: stops every --wait of the document, without a hand-over
+  const stopDoc = join(site, 'stop.html'), comments = join(site, 'stop.live.comments.json');
+  writeFileSync(stopDoc, '<!doctype html><title>stop</title>stop');
+  writeFileSync(comments, JSON.stringify({ annots: [] }));
+  const before = readFileSync(comments, 'utf8');
+  const ks = await open(stopDoc, 'T1', '--live');
+  const wa = run(stopDoc, 'T1', '--live', '--wait'), wb = run(stopDoc, 'T1', '--live', '--wait', '--json');
+  await until(async () => (await tabOf(ks)).waits === 2);
+  check('two --wait wait', (await tabOf(ks)).waits === 2 && (await tabOf(ks)).waiting);
+  await until(() => last() === 'label T1 just-doc=waiting');
+  const q1 = await post(`/api/stopwait?d=${ks}`);
+  const after = await tabOf(ks);
+  check('Q: the answer says it stopped, the light is off at once', q1.stopped === true && after.waiting === false && after.waits === 0, JSON.stringify(after));
+  check('and the hc label changed at once', await until(() => last() === 'label T1 just-doc=live', 1500), calls());
+  check('both commands end with status 3', await wa.done === 3 && await wb.done === 3);
+  check('with a clear line', /stop\.html: the author stopped the wait; nothing was handed over\. Carry on without waiting/.test(wa.out)
+    && wa.out.includes(`just-doc ${quote(stopDoc)} --live --read`), wa.out);
+  const jline = wb.out.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)).pop();
+  check('--json: a JSON object', jline?.stopped === true && jline.handed_over === false && /stopped the wait/.test(jline.message), wb.out);
+  check('no hand-over was made, and the comments are as they were', (await tabOf(ks)).pending === false && readFileSync(comments, 'utf8') === before);
+
+  // nobody waits: Q only says so; a --wait that starts later is not stopped by it
+  const q2 = await post(`/api/stopwait?d=${ks}`);
+  check('nobody waits: Q says so', q2.ok === true && q2.stopped === false, JSON.stringify(q2));
+  const wc = run(stopDoc, 'T1', '--live', '--wait');
+  await until(async () => (await tabOf(ks)).waiting);
+  await sleep(2500);
+  check('a Q from before does not stop a --wait that starts later', (await tabOf(ks)).waiting && wc.exitCode === null);
+  await post(`/api/done?d=${ks}`);
+  check('it ends with the hand-over', await wc.done === 0);
+
+  // Q between two polls of the same command: stops it at the next poll
+  const poll = (n, s = 1) => fetch(`${base}/api/wait?d=${ks}&s=${s}${n === undefined ? '' : '&n=' + n}`).then(r => r.json());
+  const p1 = await poll();
+  check('a poll that ran out: no stop, and the count it knows', p1.done === false && p1.stopped === false && Number.isInteger(p1.stops), JSON.stringify(p1));
+  const q3 = await post(`/api/stopwait?d=${ks}`);
+  const p2 = await poll(p1.stops, 5);
+  check('Q in the gap is not lost: the next poll is stopped at once', q3.stopped === true && p2.stopped === true && p2.stops === p1.stops, JSON.stringify([q3, p2]));
+  const p3 = await poll(undefined, 1);
+  check('a poll without a count (a new command) is not stopped by it', p3.stopped === false, JSON.stringify(p3));
+  const p4 = await poll(p2.stops, 1);
+  check('and the old count still is', p4.stopped === true);
+  // a poll that waits is stopped while it waits
+  const wait5 = poll(p3.stops, 20);
+  await sleep(500);
+  const q4 = await post(`/api/stopwait?d=${ks}`);
+  const p5 = await wait5;
+  check('a poll that waits is stopped at once', q4.stopped === true && p5.stopped === true);
+  const bad = await fetch(`${base}/api/stopwait?d=${ks}`, { method: 'POST', body: '{}' });
+  check('Q needs JSON, as /api/quit', bad.status === 400);
 
   await post('/api/quit');
   for (let i = 0; i < 50; i++) { await sleep(100); try { await fetch(base + '/api/tabs'); } catch { break; } }

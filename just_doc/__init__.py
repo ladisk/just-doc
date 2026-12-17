@@ -28,7 +28,8 @@ Usage
     just-doc book.pdf --export   write book.commented.pdf with the comments
                                  as ordinary PDF annotations
     just-doc book.pdf --wait     open it, wait for Ctrl+Enter in the window,
-                                 then print the comments
+                                 then print the comments (exit status 2: the
+                                 --timeout passed; 3: the author pressed Q)
     just-doc book.pdf --reply 2 "text"
                                  add a reply to comment 2
     just-doc book.pdf --done 2   mark comment 2 as done
@@ -182,6 +183,11 @@ yourself (no http server, no port) and never send the author a URL instead.
    your hc terminal once you are not working, "The author handed over comments
    on NAME in just-doc. Get them with: just-doc '/full/path' [--live] --wait".
    Run exactly that command; it prints the comments at once.
+
+   Exit status 3 ("the author stopped the wait; nothing was handed over"): the
+   author pressed Q to end the wait. Do not start the wait again. Carry on
+   with what you were doing, or end your turn; the comments stay in the file
+   (--read), and the author hands over again with Ctrl+Enter, which wakes you.
 
    When the window cannot show the document (a broken PDF, a picture that
    cannot be decoded, a page whose file is gone), the command that opened it,
@@ -1292,6 +1298,10 @@ def export(doc):
     return out, count
 
 
+# what Tabs.wait returns when the author pressed Q: the --wait ends without a hand-over
+STOPPED = "stopped"
+
+
 def hc_session(terminal):
     """Say what runs in the hc terminal: "working" or "agent" (a coding assistant that does not work), "plain" (a shell),
     "gone" (no such terminal, or no hc) or "unknown" (hc did not answer in time or in a way we know)."""
@@ -1346,6 +1356,9 @@ class Tabs:
         self.handed = {}     # id -> how often Ctrl+Enter was pressed in the document
         self.taken = {}      # id -> how many of those a --wait has seen
         self.waiting = {}    # id -> the --wait commands that are waiting now
+        self.stops = {}      # id -> how often the author pressed Q while a --wait listened (see stop_wait)
+        self.tokens = {}     # id -> one token for each --wait that waits now
+        self.told = {}       # id -> the tokens of those that were told to stop and have not left yet
         self.wake = {}       # id -> how waking the assistant for the hand-over that is not taken went, see wake_session
         self.left = {}       # id -> when a --wait that asks again stopped waiting (time.monotonic)
         self.stamp = {}      # id -> the time of the last change of the file that the window knows of
@@ -1696,20 +1709,44 @@ class Tabs:
             self._wake_set(key, "sent" if ok else "failed")
             return
 
-    def wait(self, key, seconds, gone=lambda: False):
+    def stop_wait(self, key):
+        """The author pressed Q: end every --wait of the document without a hand-over.
+
+        Return whether a --wait was there to stop. The one that is between two polls (see ``listens``)
+        is stopped by its next poll, which carries the count of stops it knew (``since`` in ``wait``).
+        """
+        with self.changed:
+            if key not in self.docs or not self.listens(key):
+                return False
+            self.stops[key] = self.stops.get(key, 0) + 1
+            self.told[key] = set(self.tokens.get(key, ()))
+            self.left.pop(key, None)
+            self.version += 1
+            self.relabel()
+            self.changed.notify_all()
+            return True
+
+    def wait(self, key, seconds, gone=lambda: False, since=None):
         """Wait for a Ctrl+Enter that no --wait has seen yet; False when none came in time.
 
         ``gone`` tells whether the --wait went away (its command was stopped); it is
         asked every second, so the window stops showing it as waiting, and before a
         Ctrl+Enter is taken, which is then left for the next --wait.
+        Returns STOPPED when the author pressed Q after ``since`` stops (the count the --wait last
+        heard; without it, the count now, so a Q from before does not end a new --wait).
         """
-        end, asks_again = time.monotonic() + seconds, False
+        end, asks_again, token = time.monotonic() + seconds, False, object()
         with self.changed:
+            if since is None:
+                since = self.stops.get(key, 0)
+            if self.handed.get(key, 0) <= self.taken.get(key, 0) and self.stops.get(key, 0) > since:
+                return STOPPED
             if not self.listens(key):
                 # the window shows that the assistant waits
                 self.version += 1
                 self.changed.notify_all()
             self.waiting[key] = self.waiting.get(key, 0) + 1
+            self.tokens.setdefault(key, set()).add(token)
             self.relabel()
             try:
                 while not gone():
@@ -1717,6 +1754,8 @@ class Tabs:
                         self.taken[key] = self.handed[key]
                         self.wake.pop(key, None)
                         return True
+                    if token in self.told.get(key, ()):
+                        return STOPPED
                     left = end - time.monotonic()
                     asks_again = left <= 0
                     if asks_again or key not in self.docs or self.quit or self.load_error(key):
@@ -1725,6 +1764,8 @@ class Tabs:
                 return False
             finally:
                 self.waiting[key] -= 1
+                self.tokens[key].discard(token)
+                self.told.get(key, set()).discard(token)
                 if asks_again:
                     # it does so within 3 s (see listens); only after that is the terminal live again
                     self.left[key] = time.monotonic()
@@ -1752,7 +1793,11 @@ class Tabs:
 
     def listens(self, key):
         """Whether a --wait waits for the document; it asks again every 25 s, so a short gap counts too."""
-        return self.waiting.get(key, 0) > 0 or (key in self.left and time.monotonic() - self.left[key] < 3)
+        return self.waits(key) > 0 or (key in self.left and time.monotonic() - self.left[key] < 3)
+
+    def waits(self, key):
+        """The number of --wait commands that wait for the document and were not told to stop."""
+        return self.waiting.get(key, 0) - len(self.told.get(key, ()))
 
     def remote_tabs(self):
         """Return ``[(id, info)]`` of the documents of other machines (see open_remote)."""
@@ -1806,7 +1851,7 @@ class Tabs:
             if key not in self.roots:
                 self.roots[key] = str(project_root(doc))
             tabs.append({"id": key, "name": doc.name, "path": str(doc), "live": live, "rev": self.rev.get(key, 0),
-                         "file": self.stamp[key], "waiting": self.listens(key), "waits": self.waiting.get(key, 0),
+                         "file": self.stamp[key], "waiting": self.listens(key), "waits": self.waits(key),
                          # a Ctrl+Enter that no --wait has taken yet
                          "pending": self.handed.get(key, 0) > self.taken.get(key, 0),
                          # what is done to tell the assistant of it: "checking", "busy", "sent", "failed", "none"
@@ -2211,7 +2256,7 @@ def plotly_bundle():
 
 # the requests of the viewer that a PDF of another machine answers there
 REMOTE_ROUTES = ("/doc", "/api/info", "/api/annotations", "/api/done", "/api/rounds", "/api/before",
-                 "/api/export", "/api/pdf", "/api/reply", "/api/load")
+                 "/api/export", "/api/pdf", "/api/reply", "/api/load", "/api/stopwait")
 # the requests that may be sent a second time when the first may have arrived (see Forwards.request)
 REPEATABLE = ("/api/annotations", "/api/load", "/api/export", "/api/pdf")
 
@@ -2487,15 +2532,24 @@ def make_handler(tabs):
                     self._json(500, {"error": f"{comments_path(doc, key in tabs.live).name} cannot be read: {exc}"})
             elif route == "/api/wait":
                 # answers within half a minute, so the command notices when just-doc is gone
-                seconds = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("s", ["25"])[0]
-                done = tabs.wait(key, min(25.0, float(seconds)), self._gone)
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                seconds = query.get("s", ["25"])[0]
+                # n: the stops (Q) that the command knew at its last poll; it comes back in "stops"
+                since = int(query["n"][0]) if "n" in query else None
+                if since is None:
+                    with tabs.changed:
+                        since = tabs.stops.get(key, 0)
+                done = tabs.wait(key, min(25.0, float(seconds)), self._gone, since)
+                stopped = done == STOPPED
+                done = done is True
                 if done:
                     # the comments that the --wait prints now: the window shows them as seen
                     mark_seen(doc, key in tabs.live)
                     tabs.touch(key)
                 try:
                     # error: the window could not show the document, the author cannot comment on it
-                    self._json(200, {"done": done, "error": None if done else tabs.load_error(key), "quit": tabs.quit})
+                    self._json(200, {"done": done, "error": None if done else tabs.load_error(key), "quit": tabs.quit,
+                                     "stopped": stopped, "stops": since})
                 except OSError:
                     if done:
                         tabs.give_back(key)
@@ -2647,6 +2701,13 @@ def make_handler(tabs):
                 self._json(200, {"ok": True})
                 # at once: serve() then closes the port, so the new one can start (see restart)
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+            if route == "/api/stopwait":
+                # Q in the window; JSON only, as /api/quit, so that another web page cannot end a --wait
+                if self.headers.get("Content-Type") != "application/json":
+                    self._json(400, {"error": "JSON expected"})
+                    return
+                self._json(200, {"ok": True, "stopped": bool(key and tabs.stop_wait(key))})
                 return
             if route == "/api/close":
                 tabs.close(key)
@@ -3203,6 +3264,7 @@ def wait(doc, port, window, as_json, limit, live=False):
     """Open ``doc`` if it is not open, wait for Ctrl+Enter in its window, then print the comments.
 
     For a ``live`` page print its open comments and the answers: its fields at the Ctrl+Enter.
+    Exit status 2: ``limit`` seconds passed; 3: the author pressed Q, nothing was handed over.
     """
     found = running(doc, port, live)
     if found and window and not found[2]:
@@ -3220,13 +3282,14 @@ def wait(doc, port, window, as_json, limit, live=False):
     url, key, _ = found
     print(f"{doc.name}: waiting for Ctrl+Enter in the window, {url}", flush=True)
     end = time.monotonic() + limit if limit else None
+    stops = ""   # the stops (Q) heard so far; sent with each poll, so a Q between two polls is not lost
     while True:
         left = min(25, end - time.monotonic()) if end else 25
         if left <= 0:
             print("no Ctrl+Enter yet; run the same command again to keep waiting")
             sys.exit(2)
         try:
-            got = ask(f"{url}api/wait?d={key}&s={left:.0f}", timeout=60)
+            got = ask(f"{url}api/wait?d={key}&s={left:.0f}{stops}", timeout=60)
         except RuntimeError as exc:
             if getattr(exc.__cause__, "code", 404) != 404:
                 raise
@@ -3237,6 +3300,10 @@ def wait(doc, port, window, as_json, limit, live=False):
             continue
         if got["done"]:
             break
+        if got.get("stopped"):
+            stopped(doc, live, as_json)
+        if got.get("stops") is not None:
+            stops = f"&n={got['stops']}"
         if got.get("quit"):
             raise RuntimeError("just-doc was stopped")
         if got.get("error"):
@@ -3247,6 +3314,18 @@ def wait(doc, port, window, as_json, limit, live=False):
         read(doc, as_json, only_open=True)
     # a just-doc of another version, which could not be updated while this waited
     update_later(url)
+
+
+def stopped(doc, live, as_json):
+    """End a --wait that the author stopped with Q: say so and that nothing was handed over, exit status 3."""
+    read_cmd = f"just-doc {shlex.quote(str(doc))}{' --live' if live else ''} --read"
+    message = (f"{doc.name}: the author stopped the wait; nothing was handed over. Carry on without waiting; "
+               f"the comments stay in the file ({read_cmd}). Do not start the wait again unless the author asks.")
+    if as_json:
+        print(json.dumps({"stopped": True, "handed_over": False, "document": doc.name, "message": message}))
+    else:
+        print(message)
+    sys.exit(3)
 
 
 def open_doc(doc, port, window, live=False, quiet=False):
@@ -3851,7 +3930,8 @@ def main():
     ap.add_argument("--wait", action="store_true",
                     help="open the file, wait for Ctrl+Enter in the window, then print the comments")
     ap.add_argument("--timeout", type=float, default=0, metavar="SECONDS",
-                    help="with --wait: give up after this time (exit status 2); the default is to wait without end")
+                    help="with --wait: give up after this time (exit status 2); the default is to wait without end. "
+                         "Exit status 3: the author pressed Q in the window, nothing was handed over")
     ap.add_argument("--guide", action="store_true",
                     help="print how a coding assistant reviews a document with you through just-doc")
     ap.add_argument("--reply", nargs=2, action="append", metavar=("N", "TEXT"),

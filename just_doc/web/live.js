@@ -1951,6 +1951,15 @@ const LIVE = (() => {
   });
   let quitAt = 0;
 
+  // Q: end the --wait of the page, without a hand-over; comments and open fields are left as they are
+  async function stopWait(st) {
+    try {
+      const r = await fetch(api(st.t, 'api/stopwait'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(r.status === 404 ? 'the just-doc of this page is too old for Q' : j.error || r.status);
+      toast(j.stopped ? 'Stopped the wait: the assistant is told that nothing was handed over' : 'Nobody is waiting; nothing to stop');
+    } catch (e) { toast('Not stopped: ' + (e.message || 'the server is not responding'), true); }
+  }
   const fhint = msg => { document.getElementById('fhint').textContent = msg; };
 
   // the keys of a live page; true when the key was used
@@ -2006,6 +2015,7 @@ const LIVE = (() => {
         fhint('stop just-doc and close the window? y');
         setTimeout(() => { if (Date.now() - quitAt >= 4000) { quitAt = 0; fhint(''); } }, 4000);
         return true;
+      case 'Q': stopWait(st); return true;
       case 'z': st.z = Date.now(); return true;
       case 'g': st.g = Date.now(); return true;
       // m: mark what is not as it was at the last Ctrl+Enter; M: at the last commit; again hides the marks

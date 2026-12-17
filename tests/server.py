@@ -382,8 +382,31 @@ def waiting(tabs):
     tabs.close(key)
 
 
-def wake_line():
-    """The line that wakes the assistant is quoted for the shell."""
+def stopping(tabs):
+    """Q (Tabs.stop_wait) ends a --wait, also between two polls, and a later --wait is not touched; the wake line is quoted."""
+    doc = SITE / "q.pdf"
+    doc.write_bytes(b"%PDF-q")
+    tabs.open(doc)
+    key = jd.tab_key(doc)
+    check("Q with nobody waiting stops nothing", tabs.stop_wait(key) is False and tabs.stops.get(key, 0) == 0)
+    got = []
+    waiter = threading.Thread(target=lambda: got.append(tabs.wait(key, 20)), daemon=True)
+    waiter.start()
+    until(lambda: tabs.listens(key))
+    check("Q stops the --wait that waits", tabs.stop_wait(key) is True)
+    check("and the light is off at once, before the command has left", not tabs.listens(key) and tab(PORT, key)["waits"] == 0)
+    waiter.join(5)
+    check("the command gets the stop, not a hand-over", got == [jd.STOPPED] and not tab(PORT, key)["pending"], got)
+    # between two polls: the first ran out, then Q, then the next poll (with the count the command knew)
+    before = tabs.stops.get(key, 0)
+    check("a poll that runs out is False", tabs.wait(key, 0.1, since=before) is False and tabs.listens(key))
+    check("Q between two polls counts", tabs.stop_wait(key) is True and not tabs.listens(key))
+    check("the next poll is stopped at once", tabs.wait(key, 5, since=before) == jd.STOPPED)
+    check("a poll without a count (a new command) is not", tabs.wait(key, 0.2) is False)
+    # a hand-over that was not taken is delivered, not lost to a stop
+    ask(PORT, f"api/done?d={key}", {})
+    check("a hand-over wins over an old stop", tabs.wait(key, 5, since=before) is True)
+    tabs.close(key)
     path = SITE / "a b" / "it's here.pdf"
     check("the wake line quotes the path for the shell",
           jd.wake_message(path, False) == "The author handed over comments on it's here.pdf in just-doc. Get them with: "
@@ -473,7 +496,7 @@ try:
             sys.exit(f"port {number} is in use; set SERVER_PORT")
     here = serve(PORT)
     for test in (lambda: commits(here), shared_state, conversions, lambda: vanishing(here), lambda: machines(here),
-                 lambda: waiting(here), wake_line, restarted, lambda: small_things(here)):
+                 lambda: waiting(here), lambda: stopping(here), restarted, lambda: small_things(here)):
         try:
             test()
         except Exception as exc:  # noqa: BLE001

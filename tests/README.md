@@ -99,7 +99,10 @@ with the right command (a path with a space and a quote, `--live` or not), never
 into a plain shell, a gone terminal or without a terminal; it is held while the
 assistant works and sent once when that stops, dropped when a `--wait` takes the
 hand-over meanwhile or the tab is closed; a failed `hc send` is reported and the
-next Ctrl+Enter tries again. It uses
+next Ctrl+Enter tries again. And `Q` (`/api/stopwait`): it ends two `--wait`
+commands with status 3 and the message (also `--json`), the light and the label
+change at once, the comments file is untouched, a `Q` in the gap between two
+polls is not lost, and a `Q` does not stop a `--wait` that starts later. It uses
 port 8968 (`LABELS_PORT`). The other tests put a fake `hc` on the PATH whose
 `hc get` finds no terminal, and none of them inherits the `HC_TERMINAL_ID` of
 whoever runs them.
@@ -125,7 +128,8 @@ folder for screenshots.
 The windows say what became of a Ctrl+Enter that nobody waits for, in `smoke.mjs` (PDF
 viewer) and `live.mjs` (live page, and the PDF and the live page of the "other machine"):
 the assistant was told, is busy and is told when done, nobody could be told (plain
-shell), sending failed; the status line and the light of the tab say the same.
+shell), sending failed; the status line and the light of the tab say the same; `Q` says
+that nobody waits, and ends a `--wait` with status 3 (also through the forward).
 
 `life.mjs` checks how just-doc starts, stays and comes back: a command with no
 just-doc running returns at once and leaves one in a session of its own; killing
@@ -145,7 +149,7 @@ load and with things that break: a git commit that causes slow conversions does 
 `/api/tabs`, and a PDF that is not in git is copied at once; the list of tabs is read
 while tabs open and close; a conversion is done once for several commands, never seen
 half done, and done again for a file saved meanwhile; a file that is missing for a moment
-keeps its time, one that stays away is gone after 5 s; the quoting of the line that wakes the assistant; ssh connections that die or never come up
+keeps its time, one that stays away is gone after 5 s; `Q` at the level of `Tabs` and the quoting of the line that wakes the assistant; ssh connections that die or never come up
 (a comment is still saved, 502 in time, other machines not delayed, `offline` in the list of
 tabs, a Ctrl+Enter not sent twice, a dead shared connection left alone); a Ctrl+Enter for a
 `--wait` that went away is kept, and a `--wait` goes on over a restart; the count of opened

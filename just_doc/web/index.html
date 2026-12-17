@@ -227,7 +227,7 @@
   <span id="status">loading …</span>
 </div>
 <div id="pages"></div>
-<div id="foot"><span id="mode">normal</span><span id="findbox">/<input id="q" type="text" spellcheck="false"></span><span id="findinfo"></span><span id="keys"><kbd>a</kbd> comment/reply &nbsp;<kbd>s</kbd> strike &nbsp;<kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>w</kbd> <kbd>b</kbd> move &nbsp;<kbd>v</kbd>/<kbd>V</kbd> select &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>m</kbd> changes &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>/</kbd> search &nbsp;<kbd>t</kbd> contents &nbsp;<kbd>Ctrl</kbd>+<kbd>o</kbd> back &nbsp;<kbd>K</kbd> preview &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
+<div id="foot"><span id="mode">normal</span><span id="findbox">/<input id="q" type="text" spellcheck="false"></span><span id="findinfo"></span><span id="keys"><kbd>a</kbd> comment/reply &nbsp;<kbd>s</kbd> strike &nbsp;<kbd>h</kbd> <kbd>j</kbd> <kbd>k</kbd> <kbd>l</kbd> <kbd>w</kbd> <kbd>b</kbd> move &nbsp;<kbd>v</kbd>/<kbd>V</kbd> select &nbsp;<kbd>n</kbd>/<kbd>p</kbd> next/back &nbsp;<kbd>x</kbd> done &nbsp;<kbd>za</kbd> fold &nbsp;<kbd>m</kbd> changes &nbsp;<kbd>gh</kbd> history &nbsp;<kbd>Ctrl</kbd>+<kbd>Enter</kbd> hand over &nbsp;<kbd>Q</kbd> stop wait &nbsp;<kbd>/</kbd> search &nbsp;<kbd>t</kbd> contents &nbsp;<kbd>Ctrl</kbd>+<kbd>o</kbd> back &nbsp;<kbd>K</kbd> preview &nbsp;<kbd>q</kbd> quit &nbsp;<kbd>?</kbd> all keys</span></div>
 <div id="side"><h1>Comments (<span id="count">0</span>) <small id="archive"></small></h1><div id="list"></div></div>
 <div id="peek"><div class="h"></div><canvas></canvas></div>
 <div id="toc"><h1>Contents <small>j / k move · Enter go · Esc close</small></h1><div id="toclist"></div></div>
@@ -247,6 +247,7 @@
     <tr><td><kbd>m</kbd> / <kbd>M</kbd></td><td>mark what changed since the last hand-over / the last commit; again: hide</td></tr>
     <tr><td><kbd>gb</kbd></td><td>show the page as it was before the changes; <kbd>gb</kbd> or <kbd>Esc</kbd> goes back</td></tr>
     <tr><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td><td>hand the comments over to the <code>just-doc --wait</code> that is waiting for them</td></tr>
+    <tr><td><kbd>Q</kbd></td><td>end the <code>just-doc --wait</code> of this document without handing anything over: the assistant is told that you stopped the wait (exit status 3). Your comments stay as they are; <kbd>Ctrl</kbd> <kbd>Enter</kbd> hands over later</td></tr>
     <tr><td><kbd>s</kbd></td><td>strike through the selected text: it should be deleted</td></tr>
     <tr><td><kbd>r</kbd></td><td>draw a rectangle and comment (for a figure, equation or code); click instead of drag: a point, for a place with no text</td></tr>
     <tr><td><kbd>d</kbd></td><td>delete the selected highlight or rectangle</td></tr>
@@ -1927,6 +1928,16 @@ async function listChanged(first) {
 // tells the just-doc --wait command that the comments are ready to be read
 function readOnly() { hint(`round ${AT} as it was: read only · gh goes back to now`); }
 
+// Q: end the --wait of this document without a hand-over; the comments and an open field are left as they are
+async function stopWait() {
+  try {
+    const r = await fetch(api('/api/stopwait'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(r.status === 404 ? 'the just-doc of this document is too old for Q' : j.error || r.status);
+    toast(j.stopped ? 'Stopped the wait: the assistant is told that nothing was handed over' : 'Nobody is waiting; nothing to stop');
+  } catch (e) { toast('Not stopped: ' + (e.message || 'the server is not responding'), true); }
+}
+
 async function handOver() {
   if (AT) { readOnly(); return; }
   if (state.editing) closeEditor(true);
@@ -3305,6 +3316,7 @@ function handleKey(e) {
     case 'PageDown': if (state.single) { e.preventDefault(); pageStep(1); } return;
     case 'PageUp': if (state.single) { e.preventDefault(); pageStep(-1); } return;
     case 'N': e.preventDefault(); if (state.find) stepFind(-1); else stepAnnot(-1); return;
+    case 'Q': e.preventDefault(); stopWait(); return;
     case '/': e.preventDefault(); openFind(); return;
     case '?': e.preventDefault(); toggleHelp(); return;
   }

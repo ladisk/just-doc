@@ -142,7 +142,7 @@ other `--wait` starts within a few seconds.
 | `H` / `L` | previous / next tab of the group, when several documents are open; `Alt` `←` / `Alt` `→` do the same |
 | `Alt` `↑` / `Alt` `↓` | previous / next group of tabs, see below |
 | `Alt` `s` | hide or show the list of groups at the left of the window; the choice is kept |
-| `Ctrl` `w` | close the tab; `Alt` `w` does the same |
+| `Ctrl` `w` | close the tab, never the window; `Alt` `w` does the same. An open comment keeps its tab until it is saved or cancelled |
 | `q` then `y` | stop just-doc and close its windows; a `--wait` that is waiting ends too. The tabs are kept: `just-doc` without a file starts it again with them. Closing the window alone leaves just-doc running, and `just-doc` without a file opens the window again |
 | `?` | show or hide the full key list; in it `/` filters the keys by what you type |
 | `Esc` | deselect |

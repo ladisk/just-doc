@@ -1,7 +1,7 @@
 // Test of live pages (--live), /_lib/ and --hc-terminal in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync, existsSync, copyFileSync, unlinkSync } from 'node:fs';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1711,6 +1711,37 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     const reads = await ev(`const make = d.createTreeWalker; let n = 0; d.createTreeWalker = function (...a) { n++; return make.apply(this, a); };
       return new Promise(done => { const from = w.performance.now(); let i = 0; (function f() { d.getElementById('count').textContent = ++i; if (w.performance.now() - from < 3000) w.requestAnimationFrame(f); else { delete d.createTreeWalker; done([n, i]); } })(); })`);
     check('follow: a page that changes in every frame is read a few times a second only', reads?.[0] >= 1 && reads[0] <= 24 && reads[1] > 24, `${reads} reads, frames in 3 s`);
+  }
+
+  // ---- Ctrl+w: what just-doc does not take closes the whole window ----
+  {
+    // a picture that never comes: the page stays in loading
+    const never = createServer(() => {}); await new Promise(r => never.listen(0, '127.0.0.1', r));
+    const page = (name, body) => { const f = join(site, name + '.html'); writeFileSync(f, `<!doctype html><title>${name}</title><p id="p">Words of ${name}</p>${body}`); run('t18', f, '--live'); };
+    const shown = name => until(() => top(`return tabs.find(t => t.id === active)?.name === '${name}.html' && !!frames[active].contentDocument?.getElementById('p')`), 10000);
+    // presses the key where the keyboard is; returns whether it was taken, and whether the tab is closed
+    const ctrlW = async (name, where = '') => {
+      await top(`let w = frames[active].contentWindow; ${where} w.focus(); window.took = null; return 1`);
+      await sleep(150);
+      await top(`let w = frames[active].contentWindow; ${where} const e = new w.KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }); w.document.body.dispatchEvent(e); window.took = e.defaultPrevented; return 1`);
+      const took = await top('return window.took');
+      return [took, !!(await until(() => top(`return !tabs.some(t => t.name === '${name}.html')`), 1500))].join();
+    };
+    page('w-slow', `<img src="http://127.0.0.1:${never.address().port}/x">`);
+    await shown('w-slow');
+    const state = await ev('return d.readyState'), slow = await ctrlW('w-slow');
+    check('Ctrl+w: closes the tab of a page that is still loading, not the window', state !== 'complete' && slow === 'true,true', `${state} ${slow}`);
+    page('w-frame', '<iframe srcdoc="<p>inner</p>"></iframe>');
+    await shown('w-frame'); await sleep(500);
+    const inner = await ctrlW('w-frame', 'w = w[0];');
+    check('Ctrl+w: the same with the keyboard in a frame of the page', inner === 'true,true', inner);
+    page('w-open', '');
+    await shown('w-open'); await sleep(500);
+    await ev(`const r = d.createRange(); r.selectNodeContents(d.getElementById('p')); const s = d.getSelection(); s.removeAllRanges(); s.addRange(r); return 1`);
+    await press('a'); await until(() => top('return LIVE.writing(active)'), 3000);
+    const open = await ctrlW('w-open');
+    check('Ctrl+w: an open comment keeps its tab', open === 'true,false', open);
+    never.closeAllConnections?.(); never.close();
   }
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);

@@ -3,6 +3,12 @@
 <head>
 <meta charset="utf-8">
 <title>just-doc</title>
+<script>
+  // Ctrl+w that nothing here takes closes the whole window: taken from the first moment on, see closeKey
+  addEventListener('keydown', e => {
+    if (!window.closeKey) { if (e.ctrlKey && e.key.toLowerCase() === 'w') e.preventDefault(); } else window.closeKey(e);
+  }, true);
+</script>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #525659; font: 12px/22px system-ui, sans-serif; }
   /* --bar: the height of the row of tabs above the pages; --left: the width of the list of groups at the left */
@@ -412,6 +418,7 @@ function sync(msg) {
   if (msg.quit) {
     // q was pressed in a window: just-doc stops. A window that the browser does not let
     // close itself says so.
+    leaving = true;
     window.close();
     document.body.textContent = 'just-doc was stopped; this window can be closed.';
     return;
@@ -551,7 +558,7 @@ function unsaved() {
 }
 
 function reloadWhenSafe() {
-  if (!unsaved()) { location.reload(); return; }
+  if (!unsaved()) { leaving = true; location.reload(); return; }
   if (!outdated) {
     outdated = true;
     toast('just-doc was updated. The window loads the new version when you are done typing; '
@@ -671,8 +678,7 @@ function livePage(f, t) {
     if (!failed(f) && LIVE.key(e, t.id)) { e.preventDefault(); e.stopPropagation(); return; }
     const typing = e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '');
     const key = !typing && !e.ctrlKey && !e.altKey && (e.key === 'H' || e.key === 'L') ? (e.key === 'H' ? 'ArrowLeft' : 'ArrowRight')
-              : e.altKey && !e.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 's'].includes(e.key) ? e.key
-              : e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'w' ? 'w' : '';
+              : e.altKey && !e.ctrlKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 's'].includes(e.key) ? e.key : '';
     if (key && window.tabKey(key)) { e.preventDefault(); e.stopPropagation(); }
   }, true);
   // an error in place of the page: it has no comments and no fields
@@ -718,15 +724,44 @@ window.tabKey = key => {
   }
   if (key === 's') { toggleRail(); return true; }
   if (key === 'w' || key === 'W') {
-    if (tabs.length > 1) fetch('api/close?d=' + active, { method: 'POST' });
+    if (LIVE.writing(active)) toast('a comment is open · Enter saves it, Esc cancels');
+    else if (tabs.length > 1) fetch('api/close?d=' + active, { method: 'POST' });
     return true;
   }
   return false;
 };
+// Ctrl+w closes the tab. When no listener takes it, the browser closes the whole window, so it is taken in
+// every document that has the keyboard: a page that is still loading, a frame in a page, the old page of gb.
+window.closeKey = e => {
+  if (!e.ctrlKey || e.altKey || e.metaKey || e.key.toLowerCase() !== 'w') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  // held down it closes one tab only; in a text field of a PDF viewer or of this window it does nothing
+  const own = e.view === window || !tabs.find(t => t.id === active)?.live;
+  if (!e.repeat && !(own && isField(e.target))) window.tabKey('w');
+};
+const guarded = new WeakSet();   // documents with that listener
+let foreign = false;             // the keyboard is in a frame of another site, whose keys cannot be seen here
+let leaving = false;             // the window loads itself again, or closes as just-doc stops
+function guard(w) {
+  const d = w.document;   // fails for another site
+  if (w !== window && !guarded.has(d)) { guarded.add(d); w.addEventListener('keydown', window.closeKey, true); }
+  // the frames in it too: any of them can have the keyboard at the next moment
+  for (let i = 0; i < w.length; i++) try { guard(w[i]); } catch {}
+}
+function guardKeys() {
+  guard(window);
+  foreign = false;
+  try { for (let w = window; w; w = w.document.activeElement?.contentWindow); } catch { foreign = true; }
+}
+// a page gets a new document at every load, and nothing tells of it before its own scripts run
+setInterval(guardKeys, 50);
+addEventListener('beforeunload', e => { if (foreign && !leaving) e.preventDefault(); });
+
 // the same keys while the tab bar itself has the keyboard
 document.addEventListener('keydown', e => {
   const key = !e.ctrlKey && !e.altKey && (e.key === 'H' || e.key === 'L') ? (e.key === 'H' ? 'ArrowLeft' : 'ArrowRight')
-            : (e.altKey && !e.ctrlKey) || (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'w') ? e.key : '';
+            : e.altKey && !e.ctrlKey ? e.key : '';
   if (key && window.tabKey(key)) { e.preventDefault(); return; }
   // any other key goes to the shown tab, which takes the keyboard back: a click on the window
   // (the list of comments, the tab bar) left the keyboard here, and n, p, Ctrl+Enter must still work

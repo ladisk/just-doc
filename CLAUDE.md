@@ -16,6 +16,8 @@ the JSON format, export and the LaTeX source lookup.
   documents; a later `just-doc file` hands its document over to it as a tab.
 - `just_doc/web/live.js` — comments on live pages, loaded by `tabs.html`: the
   anchors, the marks drawn over the page and the comment panel of the window.
+- `just_doc/web/comments.js` — the saving of comments, shared by `index.html` and
+  `live.js`: changes wait in a queue until the server has written them.
 - `just_doc/web/pdfjs/` — a bundled copy of PDF.js 4.10.38 (third-party, Apache
   2.0). Do not edit it.
 - `just_doc/web/_lib/` — served at `/_lib/` for pages shown with `--live`:

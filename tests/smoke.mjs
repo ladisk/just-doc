@@ -1,6 +1,6 @@
 // Smoke test of the viewer in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,53 @@ const check = (name, ok, info = '') => {
   if (!ok) failed++;
 };
 
+// the document that is commented on: a few lines of text over the width of the page, and a table
+const REPORT = `---
+title: A short test document
+---
+
+# Purpose
+
+This document exists for the smoke test of the viewer. It has enough lines of
+text to select some of them with the mouse, to write comments on two that are
+well apart, and to go from one to the other.
+
+# Method
+
+Each paragraph is a few lines long, as in a report. The test drags the mouse
+over the first line that it finds, writes a comment, and reads it back from the
+server. A reply is then added from the command line.
+
+| Step | Action      | Result   |
+|------|:------------|---------:|
+| 1    | select text | a mark   |
+| 2    | press a key | a field  |
+
+# Results
+
+The second comment belongs to a line further down, so the order of the list
+and the keys that go through it can be checked. This paragraph is only here to
+give the page such a line.
+
+# Discussion
+
+This part makes the text as long as a page of a report. The viewer then scrolls
+when a comment is shown, and the line for the second comment is at another
+height than before.
+
+- a list has short lines;
+- they are not used by the test.
+
+After the list comes one more paragraph. It is three lines long at the width of
+the page, like the ones before it, and it says nothing new about the viewer or
+the comments, nor does it have to.
+
+# Conclusion
+
+A page that looks like a report is enough. Nothing in this text matters to the
+test except that it is there.
+`;
+
 const tmp = mkdtempSync(join(tmpdir(), 'just-doc-smoke-'));
 const procs = [];
 let ws;
@@ -28,7 +75,7 @@ try {
   // 1. test document, isolated cache
   const env = { ...process.env, XDG_CACHE_HOME: join(tmp, 'cache') };
   let doc;
-  if (has('pandoc')) { doc = join(tmp, 'report.md'); copyFileSync(join(repo, 'examples/review/report.md'), doc); }
+  if (has('pandoc')) { doc = join(tmp, 'report.md'); writeFileSync(doc, REPORT); }
   else { console.log('pandoc missing: cannot make a test document'); process.exit(1); }
   const jd = (...a) => ['run', '--project', repo, 'just-doc', doc, ...a, '--port', String(SP), '--no-window'];
   const run = (...a) => spawnSync('uv', jd(...a), { cwd: repo, env, encoding: 'utf8' });

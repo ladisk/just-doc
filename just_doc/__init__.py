@@ -2763,6 +2763,9 @@ def make_handler(tabs):
                 tabs.close(key)
                 self._json(200, {"ok": True})
                 return
+            if route == "/api/source" and key in tabs.remote:
+                self._json(400, {"error": "this PDF is on another machine, and so is its source"})
+                return
             if route not in ("/api/export", "/api/pdf", "/api/annotations", "/api/reply", "/api/done", "/api/source") or doc is None:
                 self._json(404, {"error": "not found"})
                 return

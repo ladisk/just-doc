@@ -17,6 +17,8 @@ The pages of a PDF, with small PDFs the test writes itself: a rebuild keeps the 
 it, the zoom and the selected comment, also on low pages, where Left and Right go one page;
 a build with fewer pages moves no comment and saves nothing; pages of different sizes and turned
 pages have their own size, with the text, links, comments and the export in the right place.
+`T` switches to the dark theme and back. The jumps between LaTeX source and PDF, with a fake `synctex`:
+`--line` goes to the place, also when the PDF is built again at the same moment, and `gs` starts the editor.
 
 Needs Node 22 or newer, `uv`, `pandoc` and Chromium or Chrome. It uses a temp
 folder, its own cache, port 8961 and debugging port 9361 (`SMOKE_PORT`,

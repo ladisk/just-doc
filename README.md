@@ -612,6 +612,8 @@ click on a place. just-doc runs the command in the environment variable
 just-doc starts. The command is split like a shell would split it, but no shell
 runs it. Without the variable, or when SyncTeX finds nothing, the window says why.
 
+Both ways work for a PDF of this machine only, not for one shown from another machine.
+
 With Neovim and [vimtex](https://github.com/lervag/vimtex):
 
 ```lua

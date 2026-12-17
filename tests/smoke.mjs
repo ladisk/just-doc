@@ -83,7 +83,30 @@ case "$1" in
   send) printf '%s\\t%s\\n' "$2" "$3" >> ${JSON.stringify(hcSends)} ;;
 esac
 `, { mode: 0o755 });
-  const env = { ...process.env, PATH: `${hcBin}:${process.env.PATH}`, HC_TERMINAL_ID: 'SMK', XDG_CACHE_HOME: join(tmp, 'cache') };
+  const env = { ...process.env, PATH: `${hcBin}:${process.env.PATH}`, HC_TERMINAL_ID: 'SMK', JUST_DOC_EDITOR: `sh -c 'echo "$0" $1 > "$2"' %f %l ${join(tmp, 'editor.log')}`, XDG_CACHE_HOME: join(tmp, 'cache') };
+  // a PDF made here: pages [{ w, h, turn, text: [[x, y, text]], link }], positions in points from the top
+  // left corner of the page as it is shown; turn: the page is stored on its side (/Rotate 90)
+  // outline: [[title, name of its place, page, height on the page]], for the contents
+  const pdfOf = (pages, outline = []) => {
+    const out = [], n = pages.length, id = i => 4 + 2 * i;
+    out.push('<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => id(i) + ' 0 R').join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+    pages.forEach((p, i) => {
+      const body = 'BT ' + p.text.map(([x, y, t]) => p.turn ? `/F 12 Tf 0 1 -1 0 ${y} ${x} Tm (${t}) Tj` : `/F 12 Tf 1 0 0 1 ${x} ${p.h - y} Tm (${t}) Tj`).join(' ') + ' ET';
+      const link = p.link ? ` /Annots [<< /Type /Annot /Subtype /Link /Rect [${p.link[0]} ${p.h - p.link[1] - 14} ${p.link[0] + 100} ${p.h - p.link[1]}] /Dest [${id(p.link[2] - 1)} 0 R /XYZ 0 ${p.link[3]} 0] >>]` : '';
+      out.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${p.turn ? `${p.h} ${p.w}` : `${p.w} ${p.h}`}]${p.turn ? ' /Rotate 90' : ''} /Resources << /Font << /F 3 0 R >> >> /Contents ${id(i) + 1} 0 R${link} >>`,
+        `<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+    });
+    if (outline.length) {
+      const root = out.length + 1;
+      out[0] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${root} 0 R /Dests << ${outline.map(([, name, p, y]) => `/${name} [${id(p - 1)} 0 R /XYZ 0 ${pages[p - 1].h - y} 0]`).filter((d, i, all) => all.findIndex(x => x.split(' ')[0] === d.split(' ')[0]) === i).join(' ')} >> >>`;
+      out.push(`<< /First ${root + 1} 0 R /Last ${root + outline.length} 0 R /Count ${outline.length} >>`);
+      outline.forEach(([title, name], i) => out.push(`<< /Title (${title}) /Parent ${root} 0 R /Dest /${name}${i ? ` /Prev ${root + i} 0 R` : ''}${i + 1 < outline.length ? ` /Next ${root + i + 2} 0 R` : ''} >>`));
+    }
+    let s = '%PDF-1.4\n'; const at = [];
+    out.forEach((o, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = s.length;
+    return s + `xref\n0 ${out.length + 1}\n0000000000 65535 f \n${at.map(a => String(a).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${out.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  };
   let doc;
   if (has('pandoc')) { doc = join(tmp, 'report.md'); writeFileSync(doc, REPORT); }
   else { console.log('pandoc missing: cannot make a test document'); process.exit(1); }
@@ -419,29 +442,6 @@ esac
 
   // ---- pages: the place in the document, pages that are gone for one build, pages of different sizes ----
   {
-    // a PDF made here: pages [{ w, h, turn, text: [[x, y, text]], link }], positions in points from the top
-    // left corner of the page as it is shown; turn: the page is stored on its side (/Rotate 90)
-    // outline: [[title, name of its place, page, height on the page]], for the contents
-    const pdfOf = (pages, outline = []) => {
-      const out = [], n = pages.length, id = i => 4 + 2 * i;
-      out.push('<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => id(i) + ' 0 R').join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
-      pages.forEach((p, i) => {
-        const body = 'BT ' + p.text.map(([x, y, t]) => p.turn ? `/F 12 Tf 0 1 -1 0 ${y} ${x} Tm (${t}) Tj` : `/F 12 Tf 1 0 0 1 ${x} ${p.h - y} Tm (${t}) Tj`).join(' ') + ' ET';
-        const link = p.link ? ` /Annots [<< /Type /Annot /Subtype /Link /Rect [${p.link[0]} ${p.h - p.link[1] - 14} ${p.link[0] + 100} ${p.h - p.link[1]}] /Dest [${id(p.link[2] - 1)} 0 R /XYZ 0 ${p.link[3]} 0] >>]` : '';
-        out.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${p.turn ? `${p.h} ${p.w}` : `${p.w} ${p.h}`}]${p.turn ? ' /Rotate 90' : ''} /Resources << /Font << /F 3 0 R >> >> /Contents ${id(i) + 1} 0 R${link} >>`,
-          `<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
-      });
-      if (outline.length) {
-        const root = out.length + 1;
-        out[0] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${root} 0 R /Dests << ${outline.map(([, name, p, y]) => `/${name} [${id(p - 1)} 0 R /XYZ 0 ${pages[p - 1].h - y} 0]`).filter((d, i, all) => all.findIndex(x => x.split(' ')[0] === d.split(' ')[0]) === i).join(' ')} >> >>`;
-        out.push(`<< /First ${root + 1} 0 R /Last ${root + outline.length} 0 R /Count ${outline.length} >>`);
-        outline.forEach(([title, name], i) => out.push(`<< /Title (${title}) /Parent ${root} 0 R /Dest /${name}${i ? ` /Prev ${root + i} 0 R` : ''}${i + 1 < outline.length ? ` /Next ${root + i + 2} 0 R` : ''} >>`));
-      }
-      let s = '%PDF-1.4\n'; const at = [];
-      out.forEach((o, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${o}\nendobj\n`; });
-      const xref = s.length;
-      return s + `xref\n0 ${out.length + 1}\n0000000000 65535 f \n${at.map(a => String(a).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size ${out.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-    };
     const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
     // JS in the viewer that is shown, and its keys
     const view = async e => (await cmd('Runtime.evaluate', { expression: `(async()=>{const f=document.querySelector('iframe.on'); if(!f||!f.contentDocument) return null; const w=f.contentWindow, d=w.document, F=f.getBoundingClientRect(); ${e}})()`, returnByValue: true, awaitPromise: true })).result?.value;
@@ -689,6 +689,42 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     check('the light is off and nothing was handed over', (await tabNamed('hc-q.md')).waiting === false && (await tabNamed('hc-q.md')).pending === false);
     check('the comments are as they were', (await qAnnots()) === before);
     await shot('stop-q.png');
+  }
+
+  // T: the dark theme; --line and gs: the jumps between a LaTeX source and its PDF, with a fake synctex
+  {
+    const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
+    const view = e => top(`const f = document.querySelector('iframe.on'), w = f.contentWindow, d = w.document; ${e}`);
+    const press = k => view(`d.activeElement?.blur(); d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true })); return 1`);
+    const dark = () => top(`return [document, document.querySelector('iframe.on').contentDocument].map(d => d.documentElement.classList.contains('dark')).join()`);
+    check('the window starts light', (await dark()) === 'false,false', await dark());
+    await press('T');
+    check('T: the window and the viewer are dark', !!(await until(async () => (await dark()) === 'true,true', 3000)), await dark());
+    await press('T');
+    check('T again: light', !!(await until(async () => (await dark()) === 'false,false', 3000)), await dark());
+
+    const tex = join(tmp, 'tex dir'), pdf = join(tex, 'paper.pdf');
+    mkdirSync(tex);
+    writeFileSync(join(tex, 'paper.tex'), 'x'); writeFileSync(join(tex, 'paper.synctex.gz'), '');
+    const build = pages => writeFileSync(pdf, pdfOf(Array.from({ length: pages }, (_, i) => ({ w: 612, h: 792, text: [[72, 400, `Page ${i + 1} here`]] }))));
+    build(3);
+    const forward = page => {
+      writeFileSync(join(hcBin, 'synctex'), `#!/bin/sh
+case "$1" in
+  view) printf 'Page:${page}\\nh:72\\nv:392\\nW:200\\nH:10\\n' ;;
+  edit) printf 'Input:./paper.tex\\nLine:42\\n' ;;
+esac
+`, { mode: 0o755 });
+      return spawnSync('uv', ['run', '--project', repo, 'just-doc', pdf, '--line', '7', '--port', String(SP), '--no-window'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+    };
+    const at = () => view(`return w.__ready ? d.getElementById('cur')?.closest('.pg')?.dataset.page : null`);
+    let r = forward(3);
+    check('--line opens the PDF and goes to the place', r.status === 0 && !!(await until(async () => (await at()) === '3', 15000)), r.stdout + r.stderr + await at());
+    build(6);
+    r = forward(6);
+    check('--line just after a new build goes to a page only that one has', r.status === 0 && !!(await until(async () => (await at()) === '6', 15000)), r.stdout + r.stderr + await at());
+    await press('g'); await press('s');
+    check('gs starts the editor with the file and the line', !!(await until(() => readFileSync(join(tmp, 'editor.log'), 'utf8').trim() === `${join(tex, 'paper.tex')} 42`, 5000)));
   }
 
   check('no uncaught exceptions during the run', excs.length === 0, excs[0]);

@@ -2010,6 +2010,15 @@ const LIVE = (() => {
     }
     switch (e.key) {
       case '?': toggleHelp(); return true;
+      // T: dark or light, as in the viewers; the storage event of the others follows
+      case 'T': {
+        const dark = !document.documentElement.classList.contains('dark');
+        try { localStorage.setItem('theme', JSON.stringify(dark ? 'dark' : 'light')); } catch {}
+        document.documentElement.classList.toggle('dark', dark);
+        fhint(dark ? 'dark theme' : 'light theme');
+        setTimeout(() => fhint(''), 1500);
+        return true;
+      }
       case 'q':
         quitAt = Date.now();
         fhint('stop just-doc and close the window? y');

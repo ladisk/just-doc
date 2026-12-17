@@ -198,6 +198,8 @@
   .t:hover { background: #eaeae6; }
   .t.on { background: #ffe9e0; box-shadow: inset 3px 0 0 #d00000; }
   .t .n { margin-left: auto; color: #777; }
+  .t .num { flex: none; color: #555; font-variant-numeric: tabular-nums; }
+  .t .num:empty { display: none; }
   #help { position: fixed; inset: 0; z-index: 50; background: rgba(20,20,22,.72); display: none;
           align-items: center; justify-content: center; }
   #help.open { display: flex; }
@@ -2916,6 +2918,49 @@ window.addEventListener('scroll', () => { if (peekOpen()) closePeek(); });
 
 const toc = [];   // {title, depth, dest, page, y, el}
 
+// The number of a section is often not in its title here. LaTeX names the place of a section after its number
+// (section.2.1); a section without a number has another name (section*.5), or the name of the one before it.
+// Where the heading on the page has a number before its words, that one counts (IEEE: I, A).
+const SECTION = /^(?:chapter|(?:sub)*section|(?:sub)?paragraph|appendix)\.((?:\d+|[A-Z])(?:\.\d+)*)$/;
+const NUMBER = /^((?:\d{1,3}|[A-Z]|[IVXL]+)(?:\.\d{1,3})*)[.):]?$/;
+const NUMBERED = /^\s*(?:\p{L}+\s+\d|(?:\d+(?:\.\d+)*|[A-Z](?:\.\d+)+|[IVXL]+\.)[.):]?\s)/u;   // the title has it already
+
+const setNumber = (t, num) => t.el.firstChild.textContent = num;
+
+// the number before the words of the heading on its page, '' without one
+async function numberOnPage(t) {
+  const ix = await pageIndex(t.page), full = keyOf(t.title);
+  // a formula in the heading reads differently on the page: then its first letters, near its place
+  const key = full && !ix.key.includes(full.slice(0, 24)) && t.y ? full.slice(0, 8) : full.slice(0, 24);
+  let best = null;
+  for (let s = key ? ix.key.indexOf(key) : -1; s >= 0; s = ix.key.indexOf(key, s + 1)) {
+    const it = ix.items[ix.at[s]];
+    // near the place that the entry points to; the largest letters are the heading
+    if (t.y && (it.y < t.y - 20 || it.y > t.y + 120)) continue;
+    if (!best || it.h > best.it.h + 0.5) best = { it, s };
+  }
+  if (!best) return '';
+  // what stands before the words on the same line, up to a wide gap (another column)
+  let i = ix.at[best.s], right = best.it, before = best.it.str.slice(0, ix.off[best.s]);
+  for (const line = best.it; --i >= 0 && before.length < 20; right = ix.items[i]) {
+    const it = ix.items[i];
+    if (Math.abs(it.y + it.h - line.y - line.h) > line.h * 0.5 || it.x > right.x || right.x - it.x - it.w > line.h * 4) break;
+    before = it.str + before;
+  }
+  return NUMBER.exec(before.trim())?.[1] || '';
+}
+
+// the numbers as they are on the pages: read when the contents are opened first
+let tocPlaced = false, numbersRead = false;
+async function readNumbers() {
+  if (numbersRead) return;
+  numbersRead = true;
+  for (const t of toc) {
+    if (!t.page || NUMBERED.test(t.title)) continue;
+    try { const num = await numberOnPage(t); if (num) setNumber(t, num); } catch {}
+  }
+}
+
 async function loadToc() {
   const walk = (items, depth) => {
     for (const it of items || []) { toc.push({ title: it.title, depth, dest: it.dest, page: 0, y: 0 }); walk(it.items, depth + 1); }
@@ -2925,9 +2970,12 @@ async function loadToc() {
     t.el = document.createElement('div');
     t.el.className = 't';
     t.el.style.paddingLeft = 12 + t.depth * 16 + 'px';
+    const num = document.createElement('span'); num.className = 'num';
     const title = document.createElement('span'); title.textContent = t.title;
     const n = document.createElement('span'); n.className = 'n';
-    t.el.append(title, n);
+    t.el.append(num, title, n);
+    const name = typeof t.dest === 'string' && !NUMBERED.test(t.title) && toc.findIndex(o => o.dest === t.dest) === i ? SECTION.exec(t.dest) : null;
+    setNumber(t, name ? name[1] : '');
     t.el.addEventListener('click', () => tocGo(i));
     $('toclist').appendChild(t.el);
   });
@@ -2937,6 +2985,8 @@ async function loadToc() {
       t.el.lastChild.textContent = t.page;
     } catch {}
   }
+  tocPlaced = true;
+  if ($('toc').classList.contains('open')) readNumbers();
 }
 
 function markToc(i) {
@@ -2948,6 +2998,7 @@ function markToc(i) {
 function toggleToc() {
   if (!toc.length) { hint('this PDF has no table of contents'); return; }
   if (!$('toc').classList.toggle('open')) return;
+  if (tocPlaced) readNumbers();
   // start on the section that the current page belongs to
   const here = currentPage();
   let at = 0;

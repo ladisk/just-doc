@@ -411,7 +411,8 @@ try {
   {
     // a PDF made here: pages [{ w, h, turn, text: [[x, y, text]], link }], positions in points from the top
     // left corner of the page as it is shown; turn: the page is stored on its side (/Rotate 90)
-    const pdfOf = pages => {
+    // outline: [[title, name of its place, page, height on the page]], for the contents
+    const pdfOf = (pages, outline = []) => {
       const out = [], n = pages.length, id = i => 4 + 2 * i;
       out.push('<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => id(i) + ' 0 R').join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
       pages.forEach((p, i) => {
@@ -420,6 +421,12 @@ try {
         out.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${p.turn ? `${p.h} ${p.w}` : `${p.w} ${p.h}`}]${p.turn ? ' /Rotate 90' : ''} /Resources << /Font << /F 3 0 R >> >> /Contents ${id(i) + 1} 0 R${link} >>`,
           `<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
       });
+      if (outline.length) {
+        const root = out.length + 1;
+        out[0] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${root} 0 R /Dests << ${outline.map(([, name, p, y]) => `/${name} [${id(p - 1)} 0 R /XYZ 0 ${pages[p - 1].h - y} 0]`).filter((d, i, all) => all.findIndex(x => x.split(' ')[0] === d.split(' ')[0]) === i).join(' ')} >> >>`;
+        out.push(`<< /First ${root + 1} 0 R /Last ${root + outline.length} 0 R /Count ${outline.length} >>`);
+        outline.forEach(([title, name], i) => out.push(`<< /Title (${title}) /Parent ${root} 0 R /Dest /${name}${i ? ` /Prev ${root + i} 0 R` : ''}${i + 1 < outline.length ? ` /Next ${root + i + 2} 0 R` : ''} >>`));
+      }
       let s = '%PDF-1.4\n'; const at = [];
       out.forEach((o, i) => { at.push(s.length); s += `${i + 1} 0 obj\n${o}\nendobj\n`; });
       const xref = s.length;
@@ -429,8 +436,8 @@ try {
     // JS in the viewer that is shown, and its keys
     const view = async e => (await cmd('Runtime.evaluate', { expression: `(async()=>{const f=document.querySelector('iframe.on'); if(!f||!f.contentDocument) return null; const w=f.contentWindow, d=w.document, F=f.getBoundingClientRect(); ${e}})()`, returnByValue: true, awaitPromise: true })).result?.value;
     const press = (k, o = {}) => view(`d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, ...${JSON.stringify(o)} })); return 1`);
-    const open = async (file, pages) => {
-      writeFileSync(file, pdfOf(pages));
+    const open = async (file, pages, outline) => {
+      writeFileSync(file, pdfOf(pages, outline));
       spawnSync('uv', ['run', '--project', repo, 'just-doc', file, '--port', String(SP), '--no-window'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
       await until(() => top(`return document.querySelector('.tab.on')?.dataset.name === ${JSON.stringify(file.split('/').at(-1))}`), 8000);
       await until(() => view(`return w.__ready && d.querySelectorAll('.textLayer span').length > 0`), 15000);
@@ -523,6 +530,17 @@ try {
     await mouse('mousePressed', ...link); await mouse('mouseReleased', ...link); await sleep(400);
     const to = await view(`return [+d.getElementById('pno').value, (w.scrollY + 160 - d.querySelectorAll('.pg')[1].offsetTop) / 1.5]`);
     check('pages: a link to a place on the landscape page goes there', to?.[0] === 2 && Math.abs(to[1] - 295) < 2, String(to));
+    // the contents: the numbers of the sections, from the names of their places and from the pages
+    await open(join(tmp, 'numbers.pdf'), [{ w: 595, h: 842, text: [[60, 100, 'Chapter 1'], [60, 130, 'Opening words'], [60, 300, '1.1'], [90, 300, 'Named and shown'], [60, 400, 'Without a number'], [60, 500, '2.5 Already numbered']] },
+      { w: 595, h: 842, text: [[60, 100, 'II.'], [90, 100, 'Roman on the page'], [60, 300, 'References'], [60, 400, 'A'], [90, 400, 'Only on the page'], [60, 500, 'We see 4 Plain words']] }],
+      [['Opening words', 'chapter.1', 1, 85], ['Named and shown', 'section.1.1', 1, 285], ['Without a number', 'section*.2', 1, 385], ['2.5 Already numbered', 'section.2.5', 1, 485],
+        ['Roman on the page', 'section.2', 2, 85], ['References', 'section.2', 2, 85], ['Only on the page', 'place', 2, 385], ['Plain words', 'other', 2, 485]]);
+    await press('t');
+    const numbers = () => view(`return [...d.querySelectorAll('#toclist .t')].map(t => t.querySelector('.num').textContent).join('|')`);
+    const read = await until(async () => (await numbers()) === '1|1.1|||II||A|', 4000);
+    check('contents: sections have their numbers, and only those that have one', !!read, await numbers());
+    await shot('contents-numbers.png');
+    await press('Escape');
     // the exported marks: in the coordinates of the PDF page, before it is turned
     const out = spawnSync('uv', ['run', '--project', repo, 'just-doc', mixed, '--export'], { cwd: repo, env, encoding: 'utf8' });
     const rects = spawnSync('uv', ['run', '--project', repo, 'python', '-c', `from pypdf import PdfReader

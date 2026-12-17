@@ -125,7 +125,7 @@ other `--wait` starts within a few seconds.
 | `K` | preview the target of the link under the cursor: a crop of the target page in a popup (resting the mouse on a link does the same); `j` / `k` or the mouse wheel scroll it within the target page, a click on it goes there, `Esc` or `K` closes it |
 | `Ctrl` `o` / `Ctrl` `i` | jump back to where you were before a jump / forward again; the back / forward buttons of the mouse do the same |
 | `/` | search the whole PDF: type the text, `Enter`; then `n` / `N` go to the next / previous match and `Esc` ends the search |
-| `t` | table of contents: `j` / `k` move, `Enter` goes there, `Esc` closes |
+| `t` | table of contents, with the section numbers where the document has them: `j` / `k` move, `Enter` goes there, `Esc` closes |
 | `h` `j` `k` `l`, `w` `b` `e`, `0` `$` | move the cursor (see below); the page follows it |
 | `↓` / `↑` | move the cursor a line down / up, as `j` / `k` do; also in a selection |
 | `f` / `F` + a character | move the cursor to that character after / before it on the line (`fa`, `3fa`); the wait for the character ends after 1.5 s |

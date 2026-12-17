@@ -630,7 +630,7 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     check('hand-over, nobody waits, an assistant in the terminal: the window says it was told',
       !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await saying(a.id)), 8000)), await saying(a.id));
     check('the line went to its terminal, with the exact command', sends().length === 1 && sends()[0][0] === 'SA'
-      && sends()[0][1] === `The author handed over comments on hc-agent.md in just-doc. Get them with: just-doc ${a.file} --wait`, JSON.stringify(sends()));
+      && sends()[0][1] === `The author handed over comments on hc-agent.md in just-doc. Run this, then answer them (just-doc --guide says how): just-doc ${a.file} --wait`, JSON.stringify(sends()));
     check('and the status line says so', !!(await until(async () => /^handed over · the assistant session was told to run --wait/.test(await newsOf(a.id)), 5000)), await newsOf(a.id));
     check('the status line is shown, in amber', await inTab(a.id, `const n = d.getElementById('news'); return n.offsetParent !== null && n.className === 'lost' && n.getBoundingClientRect().width > 100`), await inTab(a.id, `const n = d.getElementById('news'); return n.className + JSON.stringify(n.getBoundingClientRect()) + getComputedStyle(n).display`));
     await shot('wake-sent.png');

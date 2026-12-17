@@ -1794,7 +1794,7 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('live page: the window says the assistant session was told, with the command',
       !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await said()), 8000)), (await said()) + JSON.stringify(helpOpen));
     check('the line has the quoted path and --live', sends().at(-1)?.[0] === 'lw1'
-      && sends().at(-1)[1] === `The author handed over comments on local wake.html in just-doc. Get them with: just-doc ${quote(l1.file)} --live --wait`, JSON.stringify(sends().slice(-1)));
+      && sends().at(-1)[1] === `The author handed over comments on local wake.html in just-doc. Run this, then answer them (just-doc --guide says how): just-doc ${quote(l1.file)} --live --wait`, JSON.stringify(sends().slice(-1)));
     check('the light of its tab says so', /told to run --wait/.test(await top(`return document.querySelector('.tab.on u')?.title || [...document.querySelectorAll('u')].map(u => u.title).join('|')`) || ''));
     await shot('wake-live-sent.png');
     await ctrlEnter(); await sleep(1500);
@@ -1850,7 +1850,7 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('remote live page: the window says the assistant session was told',
       !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await said()), 8000)), await said());
     check('the line was sent there, once, with the exact command', sends().length === rbefore + 1 && sends().at(-1)[0] === 'rw1'
-      && sends().at(-1)[1] === `The author handed over comments on remote wake.html in just-doc. Get them with: just-doc ${quote(wpage)} --live --wait`, JSON.stringify(sends().slice(rbefore)));
+      && sends().at(-1)[1] === `The author handed over comments on remote wake.html in just-doc. Run this, then answer them (just-doc --guide says how): just-doc ${quote(wpage)} --live --wait`, JSON.stringify(sends().slice(rbefore)));
     check('the tab list here carries it', (await until(async () => (await tabsNow()).find(x => x.id === wt.id)?.wake === 'sent', 5000)) && (await tabsNow()).find(x => x.id === wt.id).pending);
     await shot('remote-wake-sent.png');
 

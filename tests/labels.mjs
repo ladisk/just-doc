@@ -104,7 +104,7 @@ esac
   check('no one waits: the answer says it looks for the session', h1.listening === false && h1.wake === 'checking', JSON.stringify(h1));
   check('an assistant that is not working is told', await until(() => sends().length === 1), sends());
   check('with the hand-over, the quoted path and --live', sends()[0]?.[0] === 'A1'
-    && sends()[0][1] === `The author handed over comments on ${rname} in just-doc. Get them with: just-doc ${quote(odd)} --live --wait`, sends());
+    && sends()[0][1] === `The author handed over comments on ${rname} in just-doc. Run this, then answer them (just-doc --guide says how): just-doc ${quote(odd)} --live --wait`, sends());
   check('the window gets "sent"', await until(async () => (await tabOf(k1)).wake === 'sent'), JSON.stringify(await tabOf(k1)));
   const h1b = await post(`/api/done?d=${k1}`);
   await sleep(1500);
@@ -120,7 +120,7 @@ esac
   const k2 = await open(pdf, 'A2');
   await post(`/api/done?d=${k2}`);
   check('a PDF: the command has no --live', await until(() => sends().length === 3)
-    && sends()[2][1].endsWith(`Get them with: just-doc ${quote(pdf)} --wait`), sends());
+    && sends()[2][1].endsWith(`Run this, then answer them (just-doc --guide says how): just-doc ${quote(pdf)} --wait`), sends());
 
   // never into a plain shell, and not into a terminal that is gone, and not without a terminal
   shell('S1');

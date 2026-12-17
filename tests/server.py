@@ -409,9 +409,38 @@ def stopping(tabs):
     tabs.close(key)
     path = SITE / "a b" / "it's here.pdf"
     check("the wake line quotes the path for the shell",
-          jd.wake_message(path, False) == "The author handed over comments on it's here.pdf in just-doc. Get them with: "
+          jd.wake_message(path, False) == "The author handed over comments on it's here.pdf in just-doc. Run this, then answer them (just-doc --guide says how): "
           f"just-doc '{SITE}/a b/it'\"'\"'s here.pdf' --wait")
     check("and has --live for a live page", jd.wake_message(SITE / "p.html", True).endswith(f"just-doc {SITE}/p.html --live --wait"))
+
+
+def waking(tabs):
+    """The message to the assistant: taken while hc still sends, and an assistant that does not come."""
+    doc = SITE / "wake.pdf"
+    doc.write_bytes(b"%PDF-w")
+    tabs.open(doc, terminal="T9")
+    key, sent, was = jd.tab_key(doc), [], (jd.hc_session, jd.hc_send, tabs.AGAIN)
+    go = threading.Event()
+    jd.hc_session = lambda terminal: "agent"
+    jd.hc_send = lambda terminal, text: (sent.append(terminal), go.wait(5)) and True
+    try:
+        tabs.hand(key)
+        until(lambda: len(sent) == 1)
+        check("the --wait takes it while hc still sends", tabs.wait(key, 1) is True)
+        go.set()
+        time.sleep(0.3)
+        check("then nothing is left of that message", key not in tabs.wake, tabs.wake)
+        tabs.hand(key)
+        check("the next hand-over is told", until(lambda: len(sent) == 2 and tabs.wake.get(key) == "sent"), sent)
+        tabs.hand(key)
+        time.sleep(0.3)
+        check("a Ctrl+Enter right after it sends nothing", len(sent) == 2, sent)
+        tabs.AGAIN = 0.1
+        tabs.hand(key)
+        check("one after the assistant did not come tells it again", until(lambda: len(sent) == 3), sent)
+    finally:
+        jd.hc_session, jd.hc_send, tabs.AGAIN = was
+        tabs.close(key)
 
 
 def restarted():
@@ -496,7 +525,7 @@ try:
             sys.exit(f"port {number} is in use; set SERVER_PORT")
     here = serve(PORT)
     for test in (lambda: commits(here), shared_state, conversions, lambda: vanishing(here), lambda: machines(here),
-                 lambda: waiting(here), lambda: stopping(here), restarted, lambda: small_things(here)):
+                 lambda: waiting(here), lambda: stopping(here), lambda: waking(here), restarted, lambda: small_things(here)):
         try:
             test()
         except Exception as exc:  # noqa: BLE001

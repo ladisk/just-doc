@@ -181,8 +181,9 @@ yourself (no http server, no port) and never send the author a URL instead.
    the author waits in vain. If you do not wait, just-doc tries to wake you: when
    the author presses Ctrl+Enter and no --wait listens, it types one line into
    your hc terminal once you are not working, "The author handed over comments
-   on NAME in just-doc. Get them with: just-doc '/full/path' [--live] --wait".
-   Run exactly that command; it prints the comments at once.
+   on NAME in just-doc. Run this, then answer them (just-doc --guide says
+   how): just-doc '/full/path' [--live] --wait". Run exactly that command; it
+   prints the comments at once. Then answer them as in step 3.
 
    Exit status 3 ("the author stopped the wait; nothing was handed over"): the
    author pressed Q to end the wait. Do not start the wait again. Carry on
@@ -1335,7 +1336,7 @@ def hc_send(terminal, text):
 def wake_message(doc, live):
     """The one line that tells an assistant of a hand-over, with the exact command (the path quoted for the shell)."""
     command = f"just-doc {shlex.quote(str(doc))}{' --live' if live else ''} --wait"
-    return f"The author handed over comments on {doc.name} in just-doc. Get them with: {command}"
+    return f"The author handed over comments on {doc.name} in just-doc. Run this, then answer them (just-doc --guide says how): {command}"
 
 
 class Tabs:
@@ -1360,6 +1361,7 @@ class Tabs:
         self.tokens = {}     # id -> one token for each --wait that waits now
         self.told = {}       # id -> the tokens of those that were told to stop and have not left yet
         self.wake = {}       # id -> how waking the assistant for the hand-over that is not taken went, see wake_session
+        self.woken = {}      # id -> when the assistant was told of it last (time.monotonic)
         self.left = {}       # id -> when a --wait that asks again stopped waiting (time.monotonic)
         self.stamp = {}      # id -> the time of the last change of the file that the window knows of
         self.mtimes = {}     # id -> the time of the last change of the file, as seen last
@@ -1644,6 +1646,8 @@ class Tabs:
             self.version += 1
             self.changed.notify_all()
 
+    AGAIN = 20   # seconds after which a new Ctrl+Enter tells an assistant again that did not come
+
     def hand(self, key):
         """Note a Ctrl+Enter; return ``(listening, wake)``.
 
@@ -1655,8 +1659,10 @@ class Tabs:
             listening = self.listens(key)
             if listening:
                 self.wake.pop(key, None)
-            # one message for a hand-over that is not taken; a new Ctrl+Enter tries again only when nobody could be told
-            elif self.wake.get(key, "none") in ("none", "failed"):
+            # One message for a hand-over that is not taken. A new Ctrl+Enter tries again when nobody could be told,
+            # or when the assistant was told a while ago and still has not come.
+            elif (self.wake.get(key, "none") in ("none", "failed")
+                  or self.wake[key] == "sent" and time.monotonic() - self.woken.get(key, 0) > self.AGAIN):
                 term = self.terms.get(key)
                 self.wake[key] = "checking" if term else "none"
                 if term:
@@ -1672,6 +1678,12 @@ class Tabs:
 
     def _wake_set(self, key, state):
         with self.changed:
+            if self.handed.get(key, 0) <= self.taken.get(key, 0):
+                # taken while hc was sending: the next hand-over starts anew
+                self.wake.pop(key, None)
+                return
+            if state == "sent":
+                self.woken[key] = time.monotonic()
             if self.wake.get(key) != state:
                 self.wake[key] = state
                 self.version += 1

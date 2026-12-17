@@ -427,15 +427,16 @@ When you press `Ctrl+Enter` and no `--wait` listens, just-doc looks at the hc
 terminal that opened the document. If a coding assistant runs in it, just-doc
 types one line into that session with `hc send`:
 
-    The author handed over comments on book.pdf in just-doc. Get them with: just-doc '/home/me/my book.pdf' --wait
+    The author handed over comments on book.pdf in just-doc. Run this, then answer them (just-doc --guide says how): just-doc '/home/me/my book.pdf' --wait
 
 The path is quoted for the shell and `--live` is in the command for a live page.
 It never writes into a plain shell and never uses `--force`, so a program that
 waits at a dialog is left alone. While the assistant works, it may run `--wait`
 itself, so just-doc looks again every few seconds and sends the line once it
 stops working, if the hand-over is still not taken. One line is sent for a
-hand-over that is not taken; another `Ctrl+Enter` sends no second one, unless
-nobody could be told the first time. The window says what happened, in the
+hand-over that is not taken; another `Ctrl+Enter` sends a second one only when
+nobody could be told the first time, or when the assistant has not come 20
+seconds after it was told. The window says what happened, in the
 message and in the status line (the title of the light of the tab for a live
 page): the assistant session was told, it is busy and is told when it is done,
 or nobody could be told (no hc terminal, a plain shell, the terminal is gone,

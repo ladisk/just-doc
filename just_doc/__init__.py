@@ -57,6 +57,7 @@ import functools
 import getpass
 import hashlib
 import html
+import http.client
 import json
 import mimetypes
 import queue
@@ -704,6 +705,46 @@ def cache_dir():
     return path
 
 
+@contextlib.contextmanager
+def replacing(out):
+    """Give a temporary path in the folder of ``out`` to write to; the file takes the place of ``out`` at the end.
+
+    So whoever reads ``out`` gets the old file or the new one, never half of one. After
+    an error, or with nothing written, ``out`` stays as it was.
+    """
+    tmp = out.with_name(f"{out.stem}.{os.getpid()}-{threading.get_ident()}.tmp{out.suffix}")
+    try:
+        yield tmp
+        if tmp.exists():
+            os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def keep_copy(src, out):
+    """Copy the file ``src`` to ``out`` in the cache folder (see replacing)."""
+    with replacing(out) as tmp:
+        shutil.copyfile(src, tmp)
+
+
+def keep_text(out, text):
+    """Write ``text`` to ``out`` in the cache folder (see replacing)."""
+    with replacing(out) as tmp:
+        tmp.write_text(text, encoding="utf-8")
+
+
+@contextlib.contextmanager
+def making(out):
+    """Hold the lock of making the file ``out`` of the cache folder, across threads and processes.
+
+    The second one waits here and then finds the file of the first. The lock belongs to the
+    opened file, so two threads of one process exclude each other too.
+    """
+    with open(out.with_suffix(".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 LOG_LINES = 200
 
 
@@ -769,11 +810,14 @@ def draw_diagrams(text):
         code = match.group(1)
         out = cache_dir() / ("mermaid-" + hashlib.sha1(code.encode()).hexdigest()[:16] + ".pdf")
         if not out.exists():
-            src = out.with_suffix(".mmd")
-            src.write_text(code, encoding="utf-8")
-            res = subprocess.run(["mmdc", "-i", str(src), "-o", str(out), "--pdfFit"], capture_output=True)
-            src.unlink()
-            if res.returncode or not out.exists():
+            with replacing(out) as tmp:
+                src = tmp.with_suffix(".mmd")
+                src.write_text(code, encoding="utf-8")
+                res = subprocess.run(["mmdc", "-i", str(src), "-o", str(tmp), "--pdfFit"], capture_output=True)
+                src.unlink()
+                if res.returncode:
+                    tmp.unlink(missing_ok=True)
+            if not out.exists():
                 return match.group(0)
         return f"![]({out})\n"
 
@@ -789,18 +833,39 @@ def shown_pdf(doc):
     """Return the PDF that is shown for ``doc``.
 
     A PDF is shown as it is. A markdown or an HTML file is converted into a
-    PDF in the cache folder, again whenever the file or this code is newer.
+    PDF in the cache folder, again whenever the file or this code changed: a
+    note next to the PDF says which state of both it was made from.
     """
     if not is_converted(doc):
         return doc
     out = kept(doc, "shown")
-    if not out.exists() or out.stat().st_mtime < max(doc.stat().st_mtime, Path(__file__).stat().st_mtime):
-        convert(doc, None, out)
+    note = out.with_suffix(".id")
+
+    def state():
+        file = doc.stat()
+        return f"{file.st_mtime_ns} {file.st_size} {Path(__file__).stat().st_mtime_ns}"
+
+    def made_from():
+        return note.read_text() if note.exists() and out.exists() else None
+
+    if made_from() != state():
+        with making(out):
+            # taken before the file is read: saved again during the conversion, it is converted again
+            now = state()
+            if made_from() != now:
+                convert(doc, None, out)
+                keep_text(note, now)
     return out
 
 
 def convert(doc, text, out):
     """Write ``doc`` as a PDF to ``out``; ``text`` is its content, or None for the file as it is."""
+    with replacing(out) as tmp:
+        write_pdf(doc, text, tmp)
+
+
+def write_pdf(doc, text, out):
+    """Write the PDF of convert to ``out``, with pandoc or a headless browser."""
     if doc.suffix.lower() in HTML:
         print_html(doc, text, out)
         return
@@ -1065,8 +1130,8 @@ PICTURE_JS = """
 
 def keep_live_round(doc, number, text):
     """Keep the live page ``doc`` and its ``text`` as they are at the Ctrl+Enter that started round ``number``."""
-    shutil.copyfile(doc, kept_live(doc, f"round{number}.html"))
-    kept_live(doc, f"round{number}.txt").write_text(text or "", encoding="utf-8")
+    keep_copy(doc, kept_live(doc, f"round{number}.html"))
+    keep_text(kept_live(doc, f"round{number}.txt"), text or "")
 
 
 def rounds(doc):
@@ -1079,17 +1144,19 @@ def rounds(doc):
         old = kept(doc, "handed")
         if not old.exists():
             return []
-        shutil.copyfile(old, kept(doc, "round1"))
-        note.write_text(json.dumps([old.stat().st_mtime]))
+        keep_copy(old, kept(doc, "round1"))
+        keep_text(note, json.dumps([old.stat().st_mtime]))
         return [old.stat().st_mtime]
 
 
 def new_round(doc):
     """Keep the document as it is at a Ctrl+Enter: the start of a new round."""
-    times = rounds(doc) + [time.time()]
-    shutil.copyfile(shown_pdf(doc), kept(doc, "handed"))
-    shutil.copyfile(kept(doc, "handed"), kept(doc, f"round{len(times)}"))
-    kept(doc, "handed").with_suffix(".rounds.json").write_text(json.dumps(times))
+    shown, handed = shown_pdf(doc), kept(doc, "handed")
+    with making(handed):
+        times = rounds(doc) + [time.time()]
+        keep_copy(shown, handed)
+        keep_copy(handed, kept(doc, f"round{len(times)}"))
+        keep_text(handed.with_suffix(".rounds.json"), json.dumps(times))
 
 
 def git(doc, *args):
@@ -1116,32 +1183,34 @@ def commit_pdf(doc, log, now=False):
     from ``head_log``.
     """
     out, note = kept(doc, "commit"), kept(doc, "commit").with_suffix(".id")
-    was = note.read_text() if note.exists() and out.exists() else ""
-    blob = git(doc, "rev-parse", "-q", "--verify", "HEAD:./" + doc.name)
     try:
-        if blob:
-            mark = blob.decode().strip()
-            if was != mark:
-                data = git(doc, "show", "HEAD:./" + doc.name)
-                if data is None:
-                    return None
-                if is_converted(doc):
-                    convert(doc, data.decode("utf-8"), out)
-                else:
-                    out.write_bytes(data)
-                note.write_text(mark)
-            return out
-        if log is None or not log.exists() or is_converted(doc):
-            return None
-        mark = f"commit at {log.stat().st_mtime}"
-        if was != mark:
-            if not now and doc.stat().st_mtime > log.stat().st_mtime:
-                # changed after the commit, and its state at the commit was not seen
-                out.unlink(missing_ok=True)
+        with making(out):
+            was = note.read_text() if note.exists() and out.exists() else ""
+            blob = git(doc, "rev-parse", "-q", "--verify", "HEAD:./" + doc.name)
+            if blob:
+                mark = blob.decode().strip()
+                if was != mark:
+                    data = git(doc, "show", "HEAD:./" + doc.name)
+                    if data is None:
+                        return None
+                    if is_converted(doc):
+                        convert(doc, data.decode("utf-8"), out)
+                    else:
+                        with replacing(out) as tmp:
+                            tmp.write_bytes(data)
+                    keep_text(note, mark)
+                return out
+            if log is None or not log.exists() or is_converted(doc):
                 return None
-            shutil.copyfile(doc, out)
-            note.write_text(mark)
-        return out
+            mark = f"commit at {log.stat().st_mtime}"
+            if was != mark:
+                if not now and doc.stat().st_mtime > log.stat().st_mtime:
+                    # changed after the commit, and its state at the commit was not seen
+                    out.unlink(missing_ok=True)
+                    return None
+                keep_copy(doc, out)
+                keep_text(note, mark)
+            return out
     except (OSError, RuntimeError, UnicodeDecodeError):
         return None
 
@@ -1209,21 +1278,30 @@ def export(doc):
 
 
 class Tabs:
-    """The documents that are open in the window, one per tab."""
+    """The documents that are open in the window, one per tab.
+
+    Every request runs in a thread of its own: what they share is read and changed with
+    ``self.changed`` held, and nothing slow (git, a conversion, ssh) runs meanwhile.
+    """
+    GONE = 5   # seconds that a file must be missing to count as gone (an editor or git may write it anew)
 
     def __init__(self):
         self.docs = {}       # id -> path, in the order of the tabs
         self.focus = None    # id of the document that was opened last
         self.opened = 0      # counts the open requests, so the window shows each one once
         self.version = 0     # counts every change of the list
-        self.windows = 0     # windows that are listening for changes
+        self.connected = []  # for each window that listens for changes, a function that says whether it went away
         self.rev = {}        # id -> counts the changes of the comments that did not come from the window
         self.handed = {}     # id -> how often Ctrl+Enter was pressed in the document
         self.taken = {}      # id -> how many of those a --wait has seen
         self.waiting = {}    # id -> the --wait commands that are waiting now
-        self.left = {}       # id -> when the last --wait stopped waiting (time.monotonic)
+        self.left = {}       # id -> when a --wait that asks again stopped waiting (time.monotonic)
         self.stamp = {}      # id -> the time of the last change of the file that the window knows of
+        self.mtimes = {}     # id -> the time of the last change of the file, as seen last
+        self.missing = {}    # id -> since when the file is not there (time.monotonic)
         self.logs = {}       # id -> the file of its repository that changes with every commit, and its time
+        self.committing = set()  # ids whose PDF at the last commit is being kept, or is about to be
+        self.commits = {}    # whether the document is converted -> its queue of those, see committed
         self.live = set()    # ids of the HTML pages that are shown live, not as a PDF
         self.terms = {}      # id -> the hc terminal (HC_TERMINAL_ID) the document was opened from
         self.opened_at = {}  # id -> when the document was opened last (time.time)
@@ -1233,7 +1311,7 @@ class Tabs:
         self.quit = False    # set by the q key: the windows close and just-doc stops
         self.exit_reason = None  # why this just-doc stops, for its log (see serve)
         self.opening = 0     # until when (time.monotonic) a window that this just-doc opened is still starting
-        self.changed = threading.Condition()
+        self.changed = threading.Condition()  # with an RLock: its holder may take it again
         self.load = {}       # id -> (the error of the window with the document, or "" when it shows it; the file time then)
         self.stopping = False  # set when this just-doc stops: the windows are let go, to connect to the next one
         self.poke = threading.Event()  # set when a window connects: watch_remote looks at once
@@ -1248,7 +1326,7 @@ class Tabs:
         Call with ``self.changed`` held. Without hc nothing happens.
         """
         want = {}
-        if not clear:
+        if not clear and not self.quit:
             for key in self.docs:
                 t = self.terms.get(key)
                 if t:
@@ -1340,11 +1418,31 @@ class Tabs:
                 self.version += 1
                 self.changed.notify_all()
 
-    def _mtime(self, key):
-        try:
-            return self.docs[key].stat().st_mtime
-        except (KeyError, OSError):
-            return 0
+    @property
+    def windows(self):
+        """The number of windows that listen for changes; one that was closed no longer counts."""
+        with self.changed:
+            return sum(not gone() for gone in self.connected)
+
+    def file_time(self, key):
+        """Return the time of the last change of the file of ``key``, or 0 when it is gone.
+
+        A file that is missing for a moment (written anew by an editor, a git checkout)
+        keeps its time; it is gone after GONE seconds.
+        """
+        with self.changed:
+            try:
+                self.mtimes[key] = self.docs[key].stat().st_mtime
+            except (KeyError, OSError):
+                since = self.missing.setdefault(key, time.monotonic())
+                return self.mtimes.get(key, 0) if time.monotonic() - since < self.GONE else 0
+            self.missing.pop(key, None)
+            return self.mtimes[key]
+
+    def comes_back(self, key, doc):
+        """Wait while the file ``doc`` of the tab ``key`` is missing for a moment (see file_time)."""
+        while not doc.is_file() and self.file_time(key):
+            time.sleep(0.1)
 
     def set_load(self, key, error, keep=False):
         """Note how a window loaded the document ``key``: ``error``, or "" (None) when it shows it.
@@ -1358,8 +1456,8 @@ class Tabs:
             old = self.load_error(key)
             if error and keep and old:
                 return old
-            if self.load.get(key) != (error or "", self._mtime(key)):
-                self.load[key] = (error or "", self._mtime(key))
+            if self.load.get(key) != (error or "", self.file_time(key)):
+                self.load[key] = (error or "", self.file_time(key))
                 self.version += 1
                 self.changed.notify_all()
             return error or None
@@ -1367,7 +1465,7 @@ class Tabs:
     def load_error(self, key):
         """Return the error of the window with the document ``key``, while its file is as it was then; else None."""
         got = self.load.get(key)
-        if not got or not got[0] or self._mtime(key) != got[1]:
+        if not got or not got[0] or self.file_time(key) != got[1]:
             return None
         return got[0]
 
@@ -1380,9 +1478,15 @@ class Tabs:
         with self.changed:
             out = []
             for key, doc in self.docs.items():
+                remote = self.remote.get(key)
+                if remote:
+                    # a copy, as it is written to a file later; whether the machine answers is found out again
+                    remote = {k: v for k, v in remote.items() if k != "offline"}
                 out.append({"path": str(doc), "live": key in self.live, "terminal": self.terms.get(key),
-                            "opened_at": self.opened_at.get(key), "remote": self.remote.get(key),
-                            "pending": self.handed.get(key, 0) > self.taken.get(key, 0), "focus": key == self.focus})
+                            "opened_at": self.opened_at.get(key), "remote": remote,
+                            "pending": self.handed.get(key, 0) > self.taken.get(key, 0), "focus": key == self.focus,
+                            # the same in every entry: an older just-doc takes only a list of tabs
+                            "opened": self.opened})
             return out
 
     def restore(self, session):
@@ -1419,6 +1523,9 @@ class Tabs:
         with self.changed:
             if focus:
                 self.focus = focus
+            # a window that connects again has shown these already: it stays on its tab
+            self.opened = next((e["opened"] for e in session if isinstance(e, dict) and isinstance(e.get("opened"), int)),
+                               self.opened)
             self.version += 1
             self.changed.notify_all()
         return dropped
@@ -1441,13 +1548,9 @@ class Tabs:
 
         The time is when the document was opened or changed last (epoch seconds).
         """
-        def last(key):
-            try:
-                return max(self.opened_at.get(key, 0), self.docs[key].stat().st_mtime)
-            except OSError:
-                return self.opened_at.get(key, 0)
         with self.changed:
-            found = [(key, last(key)) for key in self.docs if self.terms.get(key) == terminal]
+            found = [(key, max(self.opened_at.get(key, 0), self.file_time(key)))
+                     for key in self.docs if self.terms.get(key) == terminal]
         return sorted(found, key=lambda item: -item[1])
 
     def latest(self, terminal, key=None):
@@ -1480,15 +1583,16 @@ class Tabs:
         with self.changed:
             self.handed[key] = self.handed.get(key, 0) + 1
             self.changed.notify_all()
-            return self.waiting.get(key, 0) > 0
+            return self.listens(key)
 
     def wait(self, key, seconds, gone=lambda: False):
         """Wait for a Ctrl+Enter that no --wait has seen yet; False when none came in time.
 
         ``gone`` tells whether the --wait went away (its command was stopped); it is
-        asked every second, so the window stops showing it as waiting.
+        asked every second, so the window stops showing it as waiting, and before a
+        Ctrl+Enter is taken, which is then left for the next --wait.
         """
-        end = time.monotonic() + seconds
+        end, asks_again = time.monotonic() + seconds, False
         with self.changed:
             if not self.listens(key):
                 # the window shows that the assistant waits
@@ -1497,20 +1601,34 @@ class Tabs:
             self.waiting[key] = self.waiting.get(key, 0) + 1
             self.relabel()
             try:
-                while self.handed.get(key, 0) <= self.taken.get(key, 0):
+                while not gone():
+                    if self.handed.get(key, 0) > self.taken.get(key, 0):
+                        self.taken[key] = self.handed[key]
+                        return True
                     left = end - time.monotonic()
-                    if left <= 0 or key not in self.docs or gone() or self.load_error(key):
+                    asks_again = left <= 0
+                    if asks_again or key not in self.docs or self.quit or self.load_error(key):
                         return False
                     self.changed.wait(min(left, 1.0))
-                self.taken[key] = self.handed[key]
-                return True
+                return False
             finally:
                 self.waiting[key] -= 1
-                self.left[key] = time.monotonic()
-                # a --wait asks again within 3 s (see listens); only after that is the terminal live again
-                timer = threading.Timer(3.2, self._relabel_later)
-                timer.daemon = True
-                timer.start()
+                if asks_again:
+                    # it does so within 3 s (see listens); only after that is the terminal live again
+                    self.left[key] = time.monotonic()
+                    timer = threading.Timer(3.2, self._relabel_later)
+                    timer.daemon = True
+                    timer.start()
+                else:
+                    self.left.pop(key, None)
+                    self._relabel_later()
+
+    def give_back(self, key):
+        """Leave the Ctrl+Enter that a --wait took to the next one: its answer did not arrive."""
+        with self.changed:
+            self.taken[key] = self.handed[key] - 1
+            self.version += 1
+            self.changed.notify_all()
 
     def _relabel_later(self):
         with self.changed:
@@ -1521,9 +1639,30 @@ class Tabs:
 
     def listens(self, key):
         """Whether a --wait waits for the document; it asks again every 25 s, so a short gap counts too."""
-        return self.waiting.get(key, 0) > 0 or time.monotonic() - self.left.get(key, -10) < 3
+        return self.waiting.get(key, 0) > 0 or (key in self.left and time.monotonic() - self.left[key] < 3)
+
+    def remote_tabs(self):
+        """Return ``[(id, info)]`` of the documents of other machines (see open_remote)."""
+        with self.changed:
+            return list(self.remote.items())
+
+    def reached(self, target, port, answers):
+        """Note whether the just-doc on ``port`` of the ssh ``target`` answers, on its tabs here (``offline``)."""
+        with self.changed:
+            tabs = [info for info in self.remote.values()
+                    if (info["target"], info["port"]) == (target, port) and bool(info.get("offline")) == answers]
+            for info in tabs:
+                info["offline"] = not answers
+            if tabs:
+                self.version += 1
+                self.changed.notify_all()
 
     def listing(self):
+        """Return the state of the window as /api/tabs and /api/events send it."""
+        with self.changed:
+            return self._listing()
+
+    def _listing(self):
         tabs = []
         for key, doc in self.docs.items():
             info = self.remote.get(key)
@@ -1536,18 +1675,17 @@ class Tabs:
                        "root": info.get("root") or str(PurePosixPath(info["path"]).parent)}
                 # whether a --wait there waits for it (the light of the tab)
                 tab.update({"waiting": bool(info.get("waiting")), "waits": info.get("waits", 0),
-                            "pending": bool(info.get("pending"))})
+                            "pending": bool(info.get("pending")),
+                            # the machine did not answer the last time it was asked
+                            "offline": bool(info.get("offline"))})
                 if live:
                     tab["src"] = f"remote/{key}/live/{info['id']}/{urllib.parse.quote(info['name'])}"
                 # a PDF: the viewer here; its requests for this id go on to the other machine
                 tabs.append(tab)
                 continue
-            try:
-                changed = doc.stat().st_mtime
-            except OSError:
-                changed = 0
-            # a file that is being written is left alone until it is a second old
-            if key not in self.stamp or time.time() - changed > 1:
+            changed = self.file_time(key)
+            # a file that is being written is left alone until it is a second old, or missing until it is gone
+            if key not in self.stamp or not changed or (time.time() - changed > 1 and key not in self.missing):
                 self.stamp[key] = changed
             live = key in self.live
             if not live:
@@ -1567,17 +1705,47 @@ class Tabs:
                 "build": VERSION}
 
     def committed(self, key, doc):
-        """Keep the PDF of a document as it is when a commit is made in its repository."""
-        if key not in self.logs:
-            self.logs[key] = [head_log(doc), None]
-        log, seen = self.logs[key]
+        """Have the PDF of a document kept as it is when a commit is made in its repository.
+
+        git and a conversion take their time, so a thread does it, one document after the
+        other. The documents that are converted have a thread of their own: a PDF that is
+        not in git must be copied before it is built again, and does not wait for them.
+        """
+        if key in self.committing or (key in self.logs and self._log_time(key) == self.logs[key][1]):
+            return
+        slow = is_converted(doc)
+        if slow not in self.commits:
+            self.commits[slow] = queue.Queue()
+            threading.Thread(target=self._keep_commits, args=(self.commits[slow],), daemon=True).start()
+        self.committing.add(key)
+        self.commits[slow].put((key, doc))
+
+    def _log_time(self, key):
         try:
-            at = log.stat().st_mtime if log else None
-        except OSError:
-            at = None
-        if at != seen:
-            self.logs[key][1] = at
-            commit_pdf(doc, log, now=seen is not None)
+            return self.logs[key][0].stat().st_mtime
+        except (AttributeError, OSError):
+            return None
+
+    def _keep_commits(self, jobs):
+        """Do the jobs of committed, without holding ``self.changed``."""
+        while True:
+            key, doc = jobs.get()
+            try:
+                if key not in self.logs:
+                    log = head_log(doc)
+                    with self.changed:
+                        self.logs[key] = [log, None]
+                with self.changed:
+                    log, seen = self.logs[key]
+                    at = self.logs[key][1] = self._log_time(key)
+                if at != seen:
+                    commit_pdf(doc, log, now=seen is not None)
+            except Exception:  # noqa: BLE001
+                # noted in the log (see serve); the next job still runs
+                threading.excepthook(threading.ExceptHookArgs((*sys.exc_info(), threading.current_thread())))
+            finally:
+                with self.changed:
+                    self.committing.discard(key)
 
 
 def project_root(path):
@@ -1650,116 +1818,273 @@ class Forwards:
     which nothing used it. When a shared connection to the host (ControlMaster)
     is open, the forward is added to it (``ssh -O forward``) and taken off again
     (``ssh -O cancel``); otherwise an own ``ssh -N -L`` keeps it.
+
+    After a suspend or a change of the network a forward may still accept connections
+    that nobody answers. One that gave no answer for TRUSTED seconds is therefore tried
+    before it is used, and replaced when nothing comes back. Each just-doc has a lock of
+    its own, so a machine that does not answer delays no other one.
     """
     IDLE = 600
+    TRUSTED = 5    # seconds after an answer in which a forward is used without trying it
+    LIMIT = 14     # seconds for reaching a machine, with a new connection
+    SLOWEST = 150  # seconds for an answer of a just-doc that is reached (a conversion there)
 
     def __init__(self):
-        self.lock = threading.Lock()
-        self.open = {}   # (ssh target, port there) -> [ssh process or None (shared), port here, when last used]
+        self.lock = threading.Lock()   # held for a moment, for the dicts below
+        self.open = {}    # (ssh target, port there) -> [ssh process or None (shared), port here, when last used]
+        self.locks = {}   # (ssh target, port there) -> the lock of making, trying and closing its forward
+        self.heard = {}   # port here -> when an answer came through it last; None: it is dead
+        self.failed = {}  # (ssh target, port there) -> when it could not be reached last, and why
+        self.procs = set()  # the own ssh processes, also one that is still connecting
 
     @staticmethod
-    def _reaches(local):
+    def _state(local, timeout=3):
+        """Return what is behind the port ``local`` of this machine.
+
+        "answers"; "closed": ssh forwards it, but nothing listens on the other machine;
+        "silent": it accepts and nothing comes back; "refused": no forward.
+        """
+        conn = http.client.HTTPConnection("127.0.0.1", local, timeout=timeout)
         try:
-            socket.create_connection(("127.0.0.1", local), timeout=0.5).close()
-            return True
+            conn.connect()
         except OSError:
+            return "refused"
+        try:
+            # any answer will do; this one takes a just-doc of any version no time
+            conn.request("GET", "/favicon.ico")
+            conn.getresponse().read()
+            return "answers"
+        except socket.timeout:
+            return "silent"
+        except (OSError, http.client.HTTPException):
+            return "closed"
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _control(target, what, *args):
+        """Ask the shared connection to ``target`` to ``what`` (check, forward, cancel); return whether it did."""
+        try:
+            return subprocess.run(ssh_command() + ["-O", what, *args, "--", target], stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=3).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
             return False
 
     @staticmethod
     def _spec(local, remote):
         return f"127.0.0.1:{local}:127.0.0.1:{remote}"
 
-    def port(self, target, remote):
-        """Return the local port that leads to port ``remote`` on ``target``."""
+    def _lock_of(self, key):
         with self.lock:
-            fwd = self.open.get((target, remote))
-            if fwd and (fwd[0].poll() is None if fwd[0] else self._reaches(fwd[1])):
-                fwd[2] = time.monotonic()
-                return fwd[1]
-            if fwd:
-                self._close(target, remote, fwd)
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                local = sock.getsockname()[1]
-            spec, proc = self._spec(local, remote), None
-            shared = subprocess.run(ssh_command() + ["-O", "check", "--", target], capture_output=True, timeout=10)
-            if shared.returncode == 0:
-                res = subprocess.run(ssh_command() + ["-O", "forward", "-L", spec, "--", target],
-                                     capture_output=True, text=True, timeout=20)
-                if res.returncode:
-                    raise RuntimeError(f"ssh {target} could not forward a port: {res.stderr.strip()}")
-            else:
-                cmd = ssh_command() + ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no",
-                                       "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30",
-                                       "-L", spec, "--", target]
-                err = tempfile.TemporaryFile()
-                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
-            end = time.monotonic() + 30
-            while not self._reaches(local):
-                if proc and proc.poll() is not None:
-                    err.seek(0)
-                    raise RuntimeError(f"ssh {target} could not forward a port: "
-                                       + err.read().decode("utf-8", "replace").strip())
-                if time.monotonic() > end:
-                    self._close(target, remote, [proc, local, 0])
-                    raise RuntimeError(f"ssh {target} did not forward a port in 30 s")
-                time.sleep(0.1)
-            self.open[(target, remote)] = [proc, local, time.monotonic()]
-            return local
+            return self.locks.setdefault(key, threading.Lock())
 
-    def _close(self, target, remote, fwd):
-        proc, local, _ = fwd
-        if proc:
+    def port(self, target, remote, end=None):
+        """Return the local port that leads to port ``remote`` on ``target``, where a just-doc answers.
+
+        Raise RuntimeError when it is not reached until ``end`` (time.monotonic; default: in LIMIT seconds).
+        """
+        key, began = (target, remote), time.monotonic()
+        with self._lock_of(key):
+            at, why = self.failed.get(key, (0, ""))
+            if at > began:
+                # another request tried while this one waited for the lock: not once more for each
+                raise RuntimeError(why)
+            try:
+                return self._port(key, end or began + self.LIMIT)
+            except (OSError, RuntimeError) as exc:
+                self.failed[key] = time.monotonic(), str(exc)
+                raise RuntimeError(str(exc)) from exc
+
+    def _port(self, key, end):
+        fwd, shared = self.open.get(key), True
+        if fwd:
+            local, state = fwd[1], "refused"
+            heard = self.heard.get(local, 0)
+            if heard is None:
+                state = "silent"
+            elif not fwd[0] or fwd[0].poll() is None:
+                if heard and time.monotonic() - heard < self.TRUSTED:
+                    fwd[2] = time.monotonic()
+                    return local
+                state = self._state(local)
+            if state in ("silent", "refused"):
+                # a shared connection that answers nothing is dead, though ssh does not know it yet
+                shared = bool(fwd[0]) or state == "refused"
+                self._close(key, fwd)
+                fwd = None
+        if not fwd:
+            fwd, state = self._make(key, end, shared)
+            with self.lock:
+                self.open[key] = fwd
+        fwd[2] = time.monotonic()
+        if state == "closed":
+            raise RuntimeError(f"no just-doc answers on port {key[1]} there")
+        self.heard[fwd[1]] = time.monotonic()
+        return fwd[1]
+
+    def _make(self, key, end, shared):
+        """Make a forward until ``end``, with ``shared`` through the shared connection if it works.
+
+        Return it as ``open`` keeps it and its _state: "answers" or "closed".
+        """
+        target, remote = key
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            local = sock.getsockname()[1]
+        spec = self._spec(local, remote)
+        if shared and self._control(target, "check"):
+            self._control(target, "forward", "-L", spec)
+            state = self._state(local)
+            if state in ("answers", "closed"):
+                return [None, local, 0], state
+            # it is the user's connection, so it stays as it is; an own one is made instead
+            self._control(target, "cancel", "-L", spec)
+        cmd = ssh_command() + ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+                               "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
+                               "-o", "ServerAliveCountMax=2", "-L", spec, "--", target]
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+            with self.lock:
+                self.procs.add(proc)
+            while True:
+                state = self._state(local, max(0.1, min(3, end - time.monotonic())))
+                if state in ("answers", "closed"):
+                    return [proc, local, 0], state
+                if proc.poll() is not None:
+                    err.seek(0)
+                    why = err.read().decode("utf-8", "replace").strip()
+                    self._end(proc)
+                    raise RuntimeError(f"ssh {target} could not forward a port: {why}")
+                if time.monotonic() > end:
+                    self._end(proc)
+                    raise RuntimeError(f"ssh {target} does not answer")
+                time.sleep(0.1)
+
+    def _end(self, proc):
+        """Stop an own ssh process."""
+        with self.lock:
+            self.procs.discard(proc)
+        if proc.poll() is None:
             proc.terminate()
+            # collected later, so that it does not stay as a zombie
+            threading.Thread(target=proc.wait, daemon=True).start()
+
+    def _close(self, key, fwd):
+        proc, local, _ = fwd
+        with self.lock:
+            self.open.pop(key, None)
+            self.heard.pop(local, None)
+        if proc:
+            self._end(proc)
         else:
-            subprocess.run(ssh_command() + ["-O", "cancel", "-L", self._spec(local, remote), "--", target],
-                           capture_output=True, timeout=10)
-        self.open.pop((target, remote), None)
+            self._control(key[0], "cancel", "-L", self._spec(local, key[1]))
+
+    def _hear(self, local, at):
+        """Set ``heard`` of the forward at the port ``local``, if it is still open."""
+        with self.lock:
+            if local in self.heard:
+                self.heard[local] = at
+
+    def request(self, target, remote, path, body=None, ctype="", repeat=False):
+        """Ask the just-doc on port ``remote`` of ``target`` for ``path``; return the status, the type and the content.
+
+        ``body`` is that of a POST request, None for GET. When the connection turns out to be
+        dead, the request is sent once more through a new one, if the other machine cannot
+        have it yet, for GET, or where ``repeat`` says that a second time does no harm.
+        RuntimeError: no answer.
+        """
+        end, repeat = time.monotonic() + self.LIMIT, repeat or body is None
+        for again in (True, False):
+            local = self.port(target, remote, end)
+            sent = False
+            conn = http.client.HTTPConnection("127.0.0.1", local, timeout=3)
+            try:
+                conn.connect()
+                conn.sock.settimeout(10)
+                sent = True
+                conn.request("GET" if body is None else "POST", path, body, {} if body is None else {"Content-Type": ctype})
+                slowest = time.monotonic() + self.SLOWEST
+                while not select.select([conn.sock], [], [], 3)[0]:
+                    # a just-doc that is busy, or a dead connection?
+                    if time.monotonic() > slowest or self._state(local) != "answers":
+                        raise socket.timeout("it stopped answering")
+                resp = conn.getresponse()
+                got = resp.status, resp.headers.get("Content-Type"), resp.read()
+                self._hear(local, time.monotonic())
+                return got
+            except (OSError, http.client.HTTPException) as exc:
+                # dead, or to be tried before the next use
+                self._hear(local, None if isinstance(exc, socket.timeout) else 0)
+                if not again or (sent and not repeat):
+                    raise RuntimeError(str(exc) or "it closed the connection") from exc
+            finally:
+                conn.close()
 
     def reap(self, everything=False):
         """Close the forwards that were not used for ten minutes, or all of them.
 
-        All of them is for a just-doc that stops: it waits at most 2 s for a forward that is
-        being made (watch_remote, to a machine that does not answer).
+        One that is being made or tried is left for the next time. All of them is for a
+        just-doc that stops: it waits at most 2 s for those, and ends every ssh of its own.
         """
-        if not self.lock.acquire(timeout=2 if everything else -1):
-            return
-        try:
-            for (target, remote), fwd in list(self.open.items()):
-                if everything or (fwd[0] and fwd[0].poll() is not None) or time.monotonic() - fwd[2] > self.IDLE:
-                    try:
-                        self._close(target, remote, fwd)
-                    except (OSError, subprocess.TimeoutExpired):
-                        self.open.pop((target, remote), None)
-        finally:
-            self.lock.release()
+        end = time.monotonic() + 2
+        with self.lock:
+            forwards = list(self.open.items())
+        for key, fwd in forwards:
+            if not everything and (not fwd[0] or fwd[0].poll() is None) and time.monotonic() - fwd[2] <= self.IDLE:
+                continue
+            lock = self._lock_of(key)
+            if not lock.acquire(timeout=max(0, end - time.monotonic()) if everything else 0):
+                continue
+            try:
+                if self.open.get(key) is fwd:
+                    self._close(key, fwd)
+            finally:
+                lock.release()
+        if everything:
+            with self.lock:
+                procs = list(self.procs)
+            for proc in procs:
+                self._end(proc)
 
 
 def watch_remote(tabs):
     """Look whether a document of another machine changed, and whether a --wait there waits; close idle forwards.
 
     Every 2 s while a window is open, every 10 s without one (the light of the tab, the hc
-    labels and the session stay right), and at once when a window connects. A machine that
-    did not answer is asked again only after 30 s.
+    labels and the session stay right), and at once when a window connects. Each just-doc is
+    asked in a thread of its own, so that one that does not answer delays no other one; it is
+    asked again after 3 s, then 6 s, up to 30 s.
     """
-    failed = {}   # id -> when its machine last did not answer (time.monotonic)
+    asking, pause, due = set(), {}, {}   # by (ssh target, port there); the last two in seconds and time.monotonic
+
+    def look(where):
+        try:
+            status, _, body = tabs.forwards.request(*where, "/api/tabs")
+            there = {t["id"]: t for t in json.loads(body)["tabs"]}
+        except Exception:  # noqa: BLE001
+            tabs.reached(*where, False)
+            pause[where] = min(30, 2 * pause.get(where, 1.5))
+            due[where] = time.monotonic() + pause[where]
+        else:
+            tabs.reached(*where, True)
+            pause.pop(where, None)
+            for key, info in tabs.remote_tabs():
+                tab = there.get(info["id"])
+                if tab and (info["target"], info["port"]) == where:
+                    tabs.remote_file(key, tab["file"], tab.get("rev", 0),
+                                     (bool(tab.get("waiting")), tab.get("waits", 0), bool(tab.get("pending"))))
+        finally:
+            asking.discard(where)
+
     while True:
-        tabs.poke.wait(2 if tabs.windows else 10)
+        if tabs.poke.wait(2 if tabs.windows else 10):
+            due.clear()
         tabs.poke.clear()
         tabs.forwards.reap()
-        for key, info in list(tabs.remote.items()):
-            if time.monotonic() - failed.get(key, -60) < 30:
-                continue
-            try:
-                local = tabs.forwards.port(info["target"], info["port"])
-                state = ask(f"http://127.0.0.1:{local}/api/tabs", timeout=3)
-                tab = next(t for t in state["tabs"] if t["id"] == info["id"])
-            except Exception:  # noqa: BLE001
-                failed[key] = time.monotonic()
-                continue
-            failed.pop(key, None)
-            tabs.remote_file(key, tab["file"], tab.get("rev", 0),
-                             (bool(tab.get("waiting")), tab.get("waits", 0), bool(tab.get("pending"))))
+        for where in {(info["target"], info["port"]) for _, info in tabs.remote_tabs()}:
+            if where not in asking and time.monotonic() >= due.get(where, 0):
+                asking.add(where)
+                threading.Thread(target=look, args=(where,), daemon=True).start()
 
 
 @functools.lru_cache(maxsize=1)
@@ -1772,15 +2097,41 @@ def plotly_bundle():
 # the requests of the viewer that a PDF of another machine answers there
 REMOTE_ROUTES = ("/doc", "/api/info", "/api/annotations", "/api/done", "/api/rounds", "/api/before",
                  "/api/export", "/api/pdf", "/api/reply", "/api/load")
+# the requests that may be sent a second time when the first may have arrived (see Forwards.request)
+REPEATABLE = ("/api/annotations", "/api/load", "/api/export", "/api/pdf")
+
+
+def guarded(answer):
+    """Make a method that answers a request send status 500 and the error when it fails, and log it."""
+    @functools.wraps(answer)
+    def guard(self):
+        try:
+            answer(self)
+        except ConnectionError:
+            # the window or the command went away
+            self.close_connection = True
+        except Exception as exc:  # noqa: BLE001
+            self.server.handle_error(self.request, self.client_address)
+            self.close_connection = True
+            if not self.began:
+                with contextlib.suppress(OSError):
+                    self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+    return guard
 
 
 def make_handler(tabs):
     class Handler(SimpleHTTPRequestHandler):
+        began = False   # whether the answer to the request is on its way
+
         extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".mjs": "text/javascript",
                           ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm"}
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(WEB), **kwargs)
+
+        def send_response(self, *args, **kwargs):
+            self.began = True
+            super().send_response(*args, **kwargs)
 
         def _send(self, code, body, ctype):
             self.send_response(code)
@@ -1799,7 +2150,8 @@ def make_handler(tabs):
             """
             url = urllib.parse.urlsplit(self.path)
             key = urllib.parse.parse_qs(url.query).get("d", [None])[0]
-            docs = dict(tabs.docs)
+            with tabs.changed:
+                docs = dict(tabs.docs)
             return url.path, key, docs.get(key) if key else next(iter(docs.values()), None)
 
         def _events(self):
@@ -1811,7 +2163,9 @@ def make_handler(tabs):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             with tabs.changed:
-                tabs.windows += 1
+                tabs.connected.append(self._gone)
+                # it is no longer starting; a window of an older version loads itself again now
+                tabs.opening = min(tabs.opening, time.monotonic() + 2)
             # the pages of other machines are looked at now, not in up to 10 s (see watch_remote)
             tabs.poke.set()
             sent = seen = None
@@ -1820,7 +2174,7 @@ def make_handler(tabs):
                     with tabs.changed:
                         if seen == tabs.version and not tabs.stopping:
                             tabs.changed.wait(2)
-                        if tabs.stopping:
+                        if tabs.stopping or self._gone():
                             # this just-doc stops: the window connects to the next one
                             break
                         seen, listing = tabs.version, tabs.listing()
@@ -1835,7 +2189,7 @@ def make_handler(tabs):
                 pass
             finally:
                 with tabs.changed:
-                    tabs.windows -= 1
+                    tabs.connected.remove(self._gone)
 
         def _live(self, route):
             """Send a file of the folder of a live page: ``/live/<id>/<path in the folder>``.
@@ -1864,6 +2218,8 @@ def make_handler(tabs):
                     self._send(200, body, "text/html; charset=utf-8")
                 return
             main = doc is not None and rel == doc.name
+            if main:
+                tabs.comes_back(key, doc)
             try:
                 base = doc.parent.resolve()
                 file = (base / rel).resolve()
@@ -1905,17 +2261,14 @@ def make_handler(tabs):
                 self._json(404, {"error": "not found"})
                 return
             try:
-                local = tabs.forwards.port(info["target"], info["port"])
-                there = f"http://127.0.0.1:{local}/{rest}" + (f"?{query}" if query else "")
-                req = urllib.request.Request(there, data=body, headers={} if body is None else
-                                             {"Content-Type": self.headers.get("Content-Type", "")})
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    code, ctype, body = resp.status, resp.headers.get("Content-Type"), resp.read()
-            except urllib.error.HTTPError as exc:
-                code, ctype, body = exc.code, exc.headers.get("Content-Type"), exc.read()
-            except (OSError, RuntimeError) as exc:
+                code, ctype, body = tabs.forwards.request(
+                    info["target"], info["port"], f"/{rest}" + (f"?{query}" if query else ""), body,
+                    self.headers.get("Content-Type", ""), repeat=f"/{rest}" in REPEATABLE)
+            except RuntimeError as exc:
+                tabs.reached(info["target"], info["port"], False)
                 self._json(502, {"error": f"{info['machine']}: {exc}"})
                 return
+            tabs.reached(info["target"], info["port"], True)
             self._send(code, body, ctype or "application/octet-stream")
 
         def _remote_pdf(self, route, key, body=None):
@@ -1935,9 +2288,11 @@ def make_handler(tabs):
                 if not select.select([self.connection], [], [], 0)[0]:
                     return False
                 return self.connection.recv(1, socket.MSG_PEEK) == b""
-            except OSError:
+            except (OSError, ValueError):
+                # ValueError: closed here already
                 return True
 
+        @guarded
         def do_GET(self):
             route, key, doc = self._route()
             if self._remote_pdf(route, key):
@@ -1977,6 +2332,7 @@ def make_handler(tabs):
             elif route in ("/doc", "/api/info", "/api/annotations", "/api/wait", "/api/before", "/api/rounds") and doc is None:
                 self._json(404, {"error": "this document is not open"})
             elif route == "/doc":
+                tabs.comes_back(key, doc)
                 try:
                     body = shown_pdf(doc).read_bytes()
                 except (RuntimeError, OSError) as exc:
@@ -1989,7 +2345,7 @@ def make_handler(tabs):
                 # the document as it was at the last Ctrl+Enter or at the last commit
                 query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 commit = query.get("k") == ["commit"]
-                old = (commit_pdf(doc, tabs.logs.get(key, [None])[0]) if commit
+                old = (commit_pdf(doc, (tabs.logs.get(key) or [head_log(doc)])[0]) if commit
                        else kept(doc, f"round{int(query['n'][0])}") if query.get("k") == ["round"] else kept(doc, "handed"))
                 if old is None or not old.exists():
                     self._json(404, {"error": "the version of the last commit is not known" if commit
@@ -2008,7 +2364,7 @@ def make_handler(tabs):
             elif route == "/api/rounds":
                 self._json(200, {"rounds": live_rounds(doc) if key in tabs.live else rounds(doc)})
             elif route == "/api/info":
-                self._json(200, {"name": doc.name, "path": str(doc), "file": doc.stat().st_mtime})
+                self._json(200, {"name": doc.name, "path": str(doc), "file": tabs.file_time(key or tab_key(doc))})
             elif route == "/api/annotations":
                 try:
                     self._json(200, load_comments(doc, key in tabs.live))
@@ -2022,8 +2378,13 @@ def make_handler(tabs):
                     # the comments that the --wait prints now: the window shows them as seen
                     mark_seen(doc, key in tabs.live)
                     tabs.touch(key)
-                # the window could not show the document: the author cannot comment on it
-                self._json(200, {"done": done, "error": None if done else tabs.load_error(key)})
+                try:
+                    # error: the window could not show the document, the author cannot comment on it
+                    self._json(200, {"done": done, "error": None if done else tabs.load_error(key), "quit": tabs.quit})
+                except OSError:
+                    if done:
+                        tabs.give_back(key)
+                    raise
             else:
                 super().do_GET()
 
@@ -2031,6 +2392,7 @@ def make_handler(tabs):
             size = int(self.headers.get("Content-Length", "0"))
             return json.loads(self.rfile.read(size).decode("utf-8"))
 
+        @guarded
         def do_POST(self):
             route, key, doc = self._route()
             if route in REMOTE_ROUTES and key in tabs.remote and not tabs.remote[key].get("live", True):
@@ -2399,8 +2761,11 @@ def systemd_service(argv, description):
     return res.returncode == 0
 
 
-def answers(url, timeout=1):
-    """Return the /api/tabs answer of the just-doc at ``url``, or None when no just-doc answers there."""
+def answers(url, timeout=10):
+    """Return the /api/tabs answer of the just-doc at ``url``, or None when no just-doc answers there.
+
+    A port on which nothing listens says so at once; the time is for a just-doc that is busy.
+    """
     try:
         state = ask(url + "api/tabs", timeout=timeout)
     except Exception:  # noqa: BLE001
@@ -2422,7 +2787,7 @@ def server_url(port, start=False, window=False, needs=()):
             url = f"http://127.0.0.1:{candidate}/"
             if not port_free(candidate):
                 # a just-doc that is busy may take a few seconds to answer
-                state = answers(url, timeout=10)
+                state = answers(url)
                 if state is None:
                     continue
                 return url, current(url, state, needs), False
@@ -2431,7 +2796,7 @@ def server_url(port, start=False, window=False, needs=()):
             detach(f"import just_doc; just_doc.run_server({candidate}, {bool(window)})")
             for _ in range(150):
                 time.sleep(0.1)
-                state = answers(url)
+                state = answers(url, timeout=1)
                 if state:
                     return url, state, True
             raise RuntimeError(f"just-doc did not start on port {candidate}; see {cache_dir() / f'server-{candidate}.log'}")
@@ -2573,7 +2938,7 @@ def hand_over(url, doc, live=False, terminal=None, opens=False, checked=False):
     there was found and updated already (see server_url).
     """
     if not checked:
-        state = answers(url, timeout=10)
+        state = answers(url)
         if state is None:
             return None
         current(url, state, ["live"] if live else [])
@@ -2608,11 +2973,8 @@ def window_error(doc, port, live=False):
     """Return the error the window of a running just-doc has with ``doc`` (not shown to the author), or None."""
     first = port or PORT
     for candidate in range(first, first + 20):
-        try:
-            state = ask(f"http://127.0.0.1:{candidate}/api/tabs", timeout=1)
-        except Exception:  # noqa: BLE001
-            continue
-        for tab in state.get("tabs", []) if state.get("app") == "just-doc" else []:
+        state = answers(f"http://127.0.0.1:{candidate}/")
+        for tab in state.get("tabs", []) if state else []:
             if tab["path"] == str(doc) and bool(tab.get("live")) == live and not tab.get("remote") and tab.get("load"):
                 return tab["load"]
     return None
@@ -2681,11 +3043,8 @@ def running(doc, port, live=False):
     first = port or PORT
     for candidate in range(first, first + 20):
         url = f"http://127.0.0.1:{candidate}/"
-        try:
-            state = ask(url + "api/tabs", timeout=1)
-        except Exception:  # noqa: BLE001
-            continue
-        for tab in state.get("tabs", []) if state.get("app") == "just-doc" else []:
+        state = answers(url)
+        for tab in state.get("tabs", []) if state else []:
             if tab["path"] == str(doc) and bool(tab.get("live")) == live:
                 state = current(url, state, ["live-comments"] if live else [])
                 # the tab id stays the same in a just-doc that was updated
@@ -2705,11 +3064,22 @@ def reply(doc, replies, done, name, port, live=False):
     changes += [(find_comment(doc, annots, ref, live).get("id", ref), None) for ref in done]
     for ref, text in changes:
         if found:
-            ask(f"{found[0]}api/reply?d={found[1]}", {"ref": ref, "text": text, "from": name})
+            ask(f"{found[0]}api/reply?d={found[1]}", {"ref": ref, "text": text, "from": name}, timeout=30)
         else:
             answer(doc, ref, text, name, live)
     print(f"{len(replies)} reply(ies), {len(done)} done -> {comments_path(doc, live).name}"
           + ("" if found else " (not open in a window)"))
+
+
+def comes_again(url, key, seconds=15):
+    """Wait up to ``seconds`` for the just-doc at ``url`` to answer with the tab ``key`` (it was started again)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        state = answers(url, timeout=5)
+        if state and any(tab["id"] == key for tab in state["tabs"]):
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def wait(doc, port, window, as_json, limit, live=False):
@@ -2741,11 +3111,17 @@ def wait(doc, port, window, as_json, limit, live=False):
         try:
             got = ask(f"{url}api/wait?d={key}&s={left:.0f}", timeout=60)
         except RuntimeError as exc:
+            if getattr(exc.__cause__, "code", 404) != 404:
+                raise
             raise RuntimeError("the tab was closed") from exc
-        except OSError as exc:
-            raise RuntimeError("just-doc was stopped") from exc
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            if not comes_again(url, key):
+                raise RuntimeError("just-doc was stopped") from exc
+            continue
         if got["done"]:
             break
+        if got.get("quit"):
+            raise RuntimeError("just-doc was stopped")
         if got.get("error"):
             raise RuntimeError(not_shown(doc, got["error"]))
     if live:
@@ -2782,8 +3158,8 @@ def open_doc(doc, port, window, live=False, quiet=False):
 class Server(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
-        # a window or a command that went away in the middle of an answer
-        if not isinstance(exc, OSError):
+        # not a window or a command that went away in the middle of an answer
+        if not isinstance(exc, ConnectionError):
             log(self.server_address[1], f"error in a request: {exc!r}")
 
 
@@ -2959,7 +3335,7 @@ def hc_list(terminal, port):
     found = []
     for candidate in range(first, first + 20):
         try:
-            got = ask(f"http://127.0.0.1:{candidate}/api/latest?t={urllib.parse.quote(terminal)}&list=1", timeout=1)
+            got = ask(f"http://127.0.0.1:{candidate}/api/latest?t={urllib.parse.quote(terminal)}&list=1", timeout=10)
         except Exception:  # noqa: BLE001
             continue
         found += [{**doc, "port": candidate} for doc in got.get("docs", [])]
@@ -2985,17 +3361,17 @@ def hc_terminal(terminal, port, window=True, as_print=False, doc_id=None):
         try:
             if as_print:
                 got = ask(f"{url}api/latest?t={urllib.parse.quote(terminal)}"
-                          + (f"&id={urllib.parse.quote(doc_id)}" if doc_id else ""), timeout=1)
+                          + (f"&id={urllib.parse.quote(doc_id)}" if doc_id else ""), timeout=10)
                 got["url"] = (f"/live/{got['id']}/{urllib.parse.quote(got['name'])}" if got["live"]
                               else f"/view?d={got['id']}")
                 print(json.dumps({"port": candidate, **got}, ensure_ascii=False))
                 return
-            state = ask(url + "api/tabs", timeout=1)
-            if state.get("app") != "just-doc":
+            state = answers(url)
+            if state is None:
                 continue
             # a just-doc of another version is updated first, as the other commands do
             current(url, state)
-            got = ask(url + "api/focus", {"terminal": terminal, **({"id": doc_id} if doc_id else {})}, timeout=5)
+            got = ask(url + "api/focus", {"terminal": terminal, **({"id": doc_id} if doc_id else {})}, timeout=10)
         except Exception:  # noqa: BLE001
             continue
         if window and not got["windows"]:
@@ -3112,7 +3488,7 @@ def show(port, window):
     first, found = port or PORT, False
     for candidate in range(first, first + 20):
         url = f"http://127.0.0.1:{candidate}/"
-        state = answers(url, timeout=1 if port_free(candidate) else 10)
+        state = answers(url)
         if state is None:
             continue
         found = True

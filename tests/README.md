@@ -116,3 +116,18 @@ keeps its last 200; `--read` says once when the guide changed since the terminal
 ran `--guide`. Ports 8984 to 8987 (`LIFE_PORT`).
 
     node tests/life.mjs      # exit code 1 if a check fails
+
+`server.py` (Python, as it runs the server inside its own process) checks the server under
+load and with things that break: a git commit that causes slow conversions does not hold up
+`/api/tabs`, and a PDF that is not in git is copied at once; the list of tabs is read
+while tabs open and close; a conversion is done once for several commands, never seen
+half done, and done again for a file saved meanwhile; a file that is missing for a moment
+keeps its time, one that stays away is gone after 5 s; ssh connections that die or never come up
+(a comment is still saved, 502 in time, other machines not delayed, `offline` in the list of
+tabs, a Ctrl+Enter not sent twice, a dead shared connection left alone); a Ctrl+Enter for a
+`--wait` that went away is kept, and a `--wait` goes on over a restart; the count of opened
+documents, closed windows, a slow just-doc, and an error in a request. pandoc is a fake
+one, and so is ssh: `tests/fake-ssh.py`, whose network is broken by files in the folder
+`FAKE_SSH_STATE`. It takes a minute, needs git, and uses ports 8991 to 8993 (`SERVER_PORT`).
+
+    uv run python tests/server.py    # exit code 1 if a check fails

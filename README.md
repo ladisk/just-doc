@@ -56,7 +56,8 @@ cannot be decoded, a live page whose file is gone), the tab shows the error, and
 it is printed by the command that opened it (which waits up to 3 s for the
 window when one is open; status 1), by `--read`, and by `--wait`, which then ends
 with status 1: the author cannot comment on what is not shown. The window loads
-the document again when its file changes.
+the document again when its file changes. A file counts as gone only after it was
+missing for 5 s, as an editor or a git checkout may delete it and write it anew.
 
 just-doc keeps the list of its tabs in `~/.cache/just-doc/session-<port>.json`
 (written again whenever a tab opens, closes or is selected). A just-doc that
@@ -380,7 +381,9 @@ just-doc book.pdf --wait
 opens the document if it is not open, waits for `Ctrl+Enter` in the window,
 prints the open comments and ends. A comment is open when it is not done and
 you spoke last. A `Ctrl+Enter` pressed while nobody waits is kept for the next
-`--wait`. With `--timeout 100` the command gives up after 100 seconds with
+`--wait`; so is one pressed just as the command is stopped. When just-doc stops
+and is started again within 15 s, the `--wait` goes on; after `q` `y` it ends with
+status 1. With `--timeout 100` the command gives up after 100 seconds with
 exit status 2, for an assistant whose shell limits the run time; it then runs
 the command again.
 
@@ -1129,7 +1132,11 @@ its relative files and its changes come through the forward; `/_lib/` comes
 from the just-doc here. Whether the page changed and whether a `--wait` there
 waits (its light) is asked every 2 s while the window is open, every 10 s while
 it is closed, and at once when it opens; a machine that does not answer is asked
-again after 30 s. The forward closes ten minutes after the tab was closed, and
+again after 3 s, then at growing intervals up to 30 s. A connection that died (after
+a suspend or a change of the network) is noticed when it is used next and replaced;
+a shared connection that is dead is left alone and an own one is made. A request to a machine
+that cannot be reached fails after about 15 s, and delays neither the documents
+here nor those of other machines. The forward closes ten minutes after the tab was closed, and
 when just-doc stops. A PDF (also one
 made from markdown) of the other machine is shown in the viewer here, as a tab
 named `work2: deck.pdf`: the PDF, its comments, the export and Ctrl+Enter go

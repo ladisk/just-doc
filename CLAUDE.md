@@ -65,6 +65,7 @@ node tests/update.mjs             # a running just-doc of another version is upd
 node tests/race.mjs               # commands at the same moment: one just-doc, one window
 node tests/groups.mjs             # groups of tabs by hc terminal: chips, keys, labels, restart
 node tests/life.mjs               # start in the background, kept tabs, just-doc with no file, the log
+uv run python tests/server.py     # threads, conversions, files that vanish, dead ssh connections, --wait
 ```
 
 There are no other automated tests; check changes by running the tool on a PDF.

@@ -66,6 +66,9 @@
   .pg .textLayer { z-index: 2; }
   #cur { position: absolute; z-index: 3; background: rgba(0, 90, 255, .32); outline: 1px solid #0050d0;
          border-radius: 1px; pointer-events: none; }
+  .pg .flash { position: absolute; z-index: 3; background: rgba(255, 200, 0, .55); border-radius: 2px; pointer-events: none;
+               animation: flash 1s ease-out forwards; }
+  @keyframes flash { 0%, 30% { opacity: 1; } 100% { opacity: 0; } }
   .pg .draw { position: absolute; z-index: 3; border: 2px dashed #d00000; background: rgba(208, 0, 0, .08);
               box-sizing: border-box; pointer-events: none; }
   body.onlink .pg, body.onlink .textLayer span { cursor: pointer !important; }
@@ -317,6 +320,8 @@
     <tr><td><kbd>Enter</kbd></td><td>follow the link under the cursor; <kbd>Tab</kbd> moves the cursor to the next link</td></tr>
     <tr><td><kbd>K</kbd></td><td>preview the target of the link under the cursor (resting the mouse on a link does the same); <kbd>j</kbd> / <kbd>k</kbd> or the wheel scroll it within the page, a click on it goes there, <kbd>Esc</kbd> or <kbd>K</kbd> closes it</td></tr>
     <tr><td><kbd>Ctrl</kbd> <kbd>o</kbd> / <kbd>i</kbd></td><td>jump back to where you were / forward again; the back / forward buttons of the mouse do the same</td></tr>
+    <tr><td><kbd>gs</kbd></td><td>go to the LaTeX source of the cursor in the editor (needs SyncTeX and <code>JUST_DOC_EDITOR</code>)</td></tr>
+    <tr class="sub"><td><kbd>Ctrl</kbd> + click</td><td>the same for the clicked place</td></tr>
     <tr><td><kbd>/</kbd></td><td>search the whole PDF; <kbd>Enter</kbd> starts it</td></tr>
     <tr class="sub"><td><kbd>n</kbd> / <kbd>N</kbd></td><td>next / previous match, while a search is active</td></tr>
     <tr class="sub"><td><kbd>Esc</kbd></td><td>end the search</td></tr>
@@ -2844,6 +2849,79 @@ function jump(from, to) {
   put();
 }
 
+// a forward search (just-doc FILE --line N): scroll to the place, put the cursor there and flash it
+window.gotoSpot = r => {
+  // the source can be newer than the PDF in the window
+  if (!pgs[r.p]) { hint('this page is not in the PDF in the window'); return; }
+  pushJump();
+  goto(r.p, r.y + r.h / 2);
+  const mid = ($('bar').offsetHeight + window.innerHeight - $('foot').offsetHeight) / 2;
+  window.scrollBy(0, pgs[r.p].getBoundingClientRect().top + (r.y + r.h / 2) * state.scale - mid);
+  updateVisible();
+  const el = document.createElement('div');
+  el.className = 'flash';
+  el.style.cssText = `left:${r.x * state.scale}px;top:${r.y * state.scale}px;width:${r.w * state.scale}px;height:${r.h * state.scale}px`;
+  pgs[r.p].appendChild(el);
+  setTimeout(() => el.remove(), 1100);
+  const put = () => {
+    state.cursorTo = null;
+    if (state.mode !== 'normal') return;
+    const ws = wordsForPage(r.p);
+    if (!ws.length) { state.cursorTo = put; return; }
+    // the word on the line of the box that is nearest to its left end; else the nearest line
+    let i = -1, best = Infinity;
+    ws.forEach((w, k) => {
+      const up = Math.max(0, r.y - (w.y + w.h / 2), w.y - w.h / 2 - (r.y + r.h));
+      const left = Math.max(0, w.x - r.x, r.x - (w.x + w.w));
+      if (up * 1000 + left < best) { best = up * 1000 + left; i = k; }
+    });
+    if (i < 0) return;
+    state.cursor = { p: r.p, i, o: 0 };
+    state.wantX = null;
+    drawCursor();
+  };
+  put();
+};
+
+// backward search: the server opens the editor at the source of a point of a page (in points)
+async function toSource(p, x, y) {
+  try {
+    const r = await fetch(api('/api/source'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({ p, x, y }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    hint(`source: ${j.file}:${j.line}`);
+  } catch (e) {
+    toast('No source jump: ' + e.message, true);
+  }
+}
+
+// gs: the source of the cursor
+function cursorSource() {
+  if (!placeCursor()) { hint('no text on the screen'); return; }
+  drawCursor();
+  const w = wordAt(state.cursor);
+  if (w) toSource(state.cursor.p, charX(state.cursor), w.y);
+}
+
+// Ctrl+click: the source of the clicked place; the cursor goes there too
+function ctrlClick(e) {
+  const pg = e.target.closest('.pg');
+  if (!pg) return;
+  const box = pg.getBoundingClientRect();
+  const p = +pg.dataset.page, x = (e.clientX - box.left) / state.scale, y = (e.clientY - box.top) / state.scale;
+  const i = wordAtPoint(p, x, y);
+  if (i >= 0) { state.cursor = { p, i, o: 0 }; state.wantX = null; drawCursor(); }
+  toSource(p, x, y);
+}
+// Ctrl+click is not the start of a selection
+document.addEventListener('mousedown', e => {
+  if (!e.ctrlKey || e.button !== 0 || !e.target.closest('.pg')) return;
+  e.preventDefault();
+  // as a normal click, it takes the keyboard from a field such as the search box
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+});
+
 document.addEventListener('mousemove', e => {
   const pg = !drag && !state.rectMode && e.target.closest && e.target.closest('.pg');
   let on = null;
@@ -3317,11 +3395,11 @@ function handleKey(e) {
     return;
   }
   const gg = state.pending === 'g' && k === 'g';
-  if (state.pending === 'g' && ['n', 'N', 'b', 'h'].includes(k) && state.mode === 'normal') {
+  if (state.pending === 'g' && ['n', 'N', 'b', 'h', 's'].includes(k) && state.mode === 'normal') {
     e.preventDefault();
     state.pending = state.count = '';
     hint('');
-    if (k === 'b') toggleOld(); else if (k === 'h') toggleHistory(); else stepAnnot(k === 'n' ? 1 : -1);
+    if (k === 'b') toggleOld(); else if (k === 'h') toggleHistory(); else if (k === 's') cursorSource(); else stepAnnot(k === 'n' ? 1 : -1);
     return;
   }
   const n = parseInt(state.count, 10) || 0;
@@ -3493,6 +3571,12 @@ document.addEventListener('keydown', e => {
 document.addEventListener('click', e => {
   // a click in the comment list draws the list again, so its target is gone by now
   if (!e.target.isConnected || e.target.closest('#side, #editor, #bar, #foot, #help, #toc, #hist, #peek, .card')) return;
+  // Ctrl+click: the source of the clicked place (its mousedown starts no selection)
+  if (e.ctrlKey && !e.altKey && !e.metaKey && !state.skipClick && !state.rectMode) {
+    if (state.mode !== 'normal') exitVisual();
+    ctrlClick(e);
+    return;
+  }
   // the end of a drag that selected text: it becomes a visual selection (see fromMouse)
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;

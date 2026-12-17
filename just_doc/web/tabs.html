@@ -329,6 +329,9 @@ const off = {};      // document id -> whether the machine it is on did not answ
 const given = {};    // document id -> the new version of a PDF that its viewer has read: {data, file}
 window.giveFile = (id, data, file) => { given[id] = { data: new Uint8Array(data), file }; };
 window.takeFile = id => { const g = given[id]; delete given[id]; return g; };
+let gone = sessionStorage.getItem('goto');                  // the last forward search that was shown
+let started = null;  // the forward search that waits for its viewer
+const recent = {};   // document id -> the last place shown in it, and when: a reload that follows shows it again
 
 function show(id) {
   if (!frames[id]) return;
@@ -498,6 +501,17 @@ function draw() {
   if (shown) document.title = (ready ? '✓ ' : '') + (all ? `(${all}) ` : '') + shown.name + ' – just-doc';
 }
 
+// shows a place in a viewer as soon as the viewer is ready;
+// done() is called when it was shown
+function goSpot(id, rect, done, tries = 600) {
+  const w = frames[id] && frames[id].contentWindow;
+  if (w && w.__ready && w.gotoSpot) {
+    w.gotoSpot(rect);
+    recent[id] = { rect, at: Date.now() };
+    if (done) done();
+  } else if (tries && frames[id]) setTimeout(() => goSpot(id, rect, done, tries - 1), 100);
+}
+
 // the server sends the list of documents when it changes
 function sync(msg) {
   if (msg.quit) {
@@ -529,6 +543,8 @@ function sync(msg) {
     f.src = t.src || (t.live ? `live/${t.id}/${encodeURIComponent(t.name)}` : 'view?d=' + t.id);
     f.onload = () => {
       if (t.live && !away(f)) livePage(f, t);
+      // a new version of a PDF (a build just before the search): a place shown a moment ago is shown again
+      if (recent[t.id] && Date.now() - recent[t.id].at < 15000) goSpot(t.id, recent[t.id].rect);
       // asked before the machine answered again, and failed after it
       if (t.live && failed(f)) setTimeout(() => mend(t.id), 3000);
       // the keyboard stays in a field of this window: the card of a page that is zoomed out, the filter of the help
@@ -557,6 +573,13 @@ function sync(msg) {
   }
   known = tabs.map(t => t.id);
   sessionStorage.setItem('known', JSON.stringify(known));
+  // a forward search: its tab is shown and the viewer goes to the place
+  const g = msg.goto && String(msg.goto.n);
+  if (g && g !== gone && g !== started && frames[msg.goto.id]) {
+    started = g;
+    show(msg.goto.id);
+    goSpot(msg.goto.id, msg.goto.rect, () => { gone = g; sessionStorage.setItem('goto', g); });
+  }
   if (frames[active]) draw();
   else {
     // the tab that was shown is closed (or the window was reloaded), or the document that was

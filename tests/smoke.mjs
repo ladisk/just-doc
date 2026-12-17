@@ -1,6 +1,6 @@
 // Smoke test of the viewer in headless Chromium. See tests/README.md.
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,7 +73,17 @@ const procs = [];
 let ws;
 try {
   // 1. test document, isolated cache
-  const env = { ...process.env, XDG_CACHE_HOME: join(tmp, 'cache') };
+  // hc is a fake first on the PATH, and the terminal is not the real one of whoever runs this test: a
+  // Ctrl+Enter here may send a line to the terminal of the document (see the end of this test)
+  const hcBin = join(tmp, 'hcbin'), hcState = join(tmp, 'hcstate'), hcSends = join(tmp, 'hc-sends.log');
+  mkdirSync(hcBin); mkdirSync(hcState);
+  writeFileSync(join(hcBin, 'hc'), `#!/bin/sh
+case "$1" in
+  get) [ -f ${JSON.stringify(hcState)}/get-"$2" ] || exit 1; cat ${JSON.stringify(hcState)}/get-"$2" ;;
+  send) printf '%s\\t%s\\n' "$2" "$3" >> ${JSON.stringify(hcSends)} ;;
+esac
+`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${hcBin}:${process.env.PATH}`, HC_TERMINAL_ID: 'SMK', XDG_CACHE_HOME: join(tmp, 'cache') };
   let doc;
   if (has('pandoc')) { doc = join(tmp, 'report.md'); writeFileSync(doc, REPORT); }
   else { console.log('pandoc missing: cannot make a test document'); process.exit(1); }
@@ -588,6 +598,77 @@ for p in PdfReader(${JSON.stringify(mixed.replace(/pdf$/, 'commented.pdf'))}).pa
     writeFileSync(bad, good);
     check('the version after it is shown, the error gone', !!(await until(async () => await inBad(`return !w.stay && w.__ready === true && d.querySelectorAll('.pg').length === 1`) && (await load()) === '', 20000)), await load());
   }
+
+  // Ctrl+Enter with nobody waiting: the window says whether the assistant could be woken
+  {
+    const top = async e => (await cmd('Runtime.evaluate', { expression: `(()=>{${e}})()`, returnByValue: true })).result?.value;
+    const sends = () => { try { return readFileSync(hcSends, 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')); } catch { return []; } };
+    const agentIs = (term, st) => writeFileSync(join(hcState, 'get-' + term), JSON.stringify({ status: st ? { app: 'claude-code', state: st } : null }));
+    const tabNamed = async n => (await (await fetch(base + '/api/tabs')).json()).tabs.find(t => t.name === n);
+    const inTab = (id, e) => top(`const f = document.querySelector('iframe[src*="${id}"]'); if (!f || !f.contentDocument) return null; const w = f.contentWindow, d = w.document; ${e}`);
+    const saying = id => inTab(id, `const t = d.getElementById('toast'); return t.style.display === 'block' ? t.textContent : ''`);
+    const newsOf = id => inTab(id, `return d.getElementById('news').textContent`);
+    const handFrom = id => inTab(id, `d.activeElement && d.activeElement.blur(); d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })); return 1`);
+    const openHc = async (name, term) => {
+      const file = join(tmp, name);
+      writeFileSync(file, `# ${name}\n\nA document for the hand-over.\n`);
+      spawnSync('uv', ['run', '--project', repo, 'just-doc', file, '--port', String(SP), '--no-window'],
+        { cwd: repo, env: { ...env, HC_TERMINAL_ID: term }, encoding: 'utf8', timeout: 60000 });
+      const t = await until(() => tabNamed(name), 10000);
+      await until(() => inTab(t.id, `return w.__ready === true`), 30000);
+      await top(`show(${JSON.stringify(t.id)}); return 1`);
+      await sleep(300);
+      return { ...t, file };
+    };
+    const hcSay = /^Handed over/;
+
+    // an assistant that does not work is told; a second Ctrl+Enter does not tell it again
+    agentIs('SA', 'done');
+    const a = await openHc('hc-agent.md', 'SA');
+    await handFrom(a.id);
+    check('hand-over, nobody waits, an assistant in the terminal: the window says it was told',
+      !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await saying(a.id)), 8000)), await saying(a.id));
+    check('the line went to its terminal, with the exact command', sends().length === 1 && sends()[0][0] === 'SA'
+      && sends()[0][1] === `The author handed over comments on hc-agent.md in just-doc. Get them with: just-doc ${a.file} --wait`, JSON.stringify(sends()));
+    check('and the status line says so', !!(await until(async () => /^handed over · the assistant session was told to run --wait/.test(await newsOf(a.id)), 5000)), await newsOf(a.id));
+    check('the status line is shown, in amber', await inTab(a.id, `const n = d.getElementById('news'); return n.offsetParent !== null && n.className === 'lost' && n.getBoundingClientRect().width > 100`), await inTab(a.id, `const n = d.getElementById('news'); return n.className + JSON.stringify(n.getBoundingClientRect()) + getComputedStyle(n).display`));
+    await shot('wake-sent.png');
+    await handFrom(a.id);
+    await sleep(1500);
+    check('a second Ctrl+Enter sends no second line', sends().length === 1, JSON.stringify(sends()));
+
+    // a plain shell: nobody could be told, and it is said how to start --wait
+    agentIs('SS', null);
+    const sh = await openHc('hc-shell.md', 'SS');
+    await handFrom(sh.id);
+    check('a plain shell: the window says nobody could be told, with the command',
+      !!(await until(async () => /^Handed over, but nobody could be told .*: start just-doc --wait$/.test(await saying(sh.id)), 8000)), await saying(sh.id));
+    check('and the status line says so', !!(await until(async () => /^handed over · nobody could be told/.test(await newsOf(sh.id)), 4000)), await newsOf(sh.id));
+    check('nothing was typed into the shell', sends().length === 1, JSON.stringify(sends()));
+    await shot('wake-none.png');
+
+    // an assistant that works: the window says it is told when it is done, then that it was told
+    agentIs('SW', 'working');
+    const wk = await openHc('hc-busy.md', 'SW');
+    await handFrom(wk.id);
+    check('a working assistant: the window says it is told when it is done',
+      !!(await until(async () => /^Handed over: the assistant session is busy and is told when it is done/.test(await saying(wk.id)), 8000)), await saying(wk.id));
+    check('and the status line says so', !!(await until(async () => /^handed over · the assistant session is busy/.test(await newsOf(wk.id)), 4000)), await newsOf(wk.id));
+    await shot('wake-busy.png');
+    agentIs('SW', 'done');
+    check('when it is done it is told, and the window says so',
+      !!(await until(async () => /^Handed over: the assistant session was told/.test(await saying(wk.id)), 10000)) && sends().length === 2, await saying(wk.id));
+
+    // hc send fails: say so
+    agentIs('SF', 'done');
+    writeFileSync(join(hcBin, 'hc'), readFileSync(join(hcBin, 'hc'), 'utf8').replace(/printf/, 'exit 1; printf'));
+    const fl = await openHc('hc-fail.md', 'SF');
+    await handFrom(fl.id);
+    check('hc send fails: the window says telling the assistant failed',
+      !!(await until(async () => /^Handed over, but telling the assistant session failed: start just-doc --wait$/.test(await saying(fl.id)), 8000)), await saying(fl.id));
+    await shot('wake-failed.png');
+  }
+
   check('no uncaught exceptions during the run', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

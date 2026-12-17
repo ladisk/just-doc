@@ -1,7 +1,10 @@
 // Test of the hc labels: the just-doc server labels the hc terminal of its documents
-// (just-doc=live, just-doc=waiting, removed). See tests/README.md.
+// (just-doc=live, just-doc=waiting, removed). It also tests what hc is asked when the author hands
+// comments over and nobody waits (the assistant is woken with `hc send`) and a
+// --wait. See tests/README.md.
 //
-// hc is a fake on the PATH that notes its arguments; no browser is needed.
+// hc is a fake on the PATH that notes its arguments (and answers `hc get` from files); the test
+// never inherits the HC_TERMINAL_ID of its own terminal. No browser is needed.
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,16 +24,26 @@ const procs = [];
 try {
   const bin = join(tmp, 'bin'), site = join(tmp, 'site'), log = join(tmp, 'hc.log');
   mkdirSync(bin); mkdirSync(site);
-  writeFileSync(join(bin, 'hc'), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
+  const state = join(tmp, 'hcstate'), sendLog = join(tmp, 'sends.log'), getLog = join(tmp, 'gets.log');
+  mkdirSync(state);
+  // label: noted as it is; get: the JSON in state/get-<terminal> (none: no such terminal); send: noted, fails when state/fail is there
+  writeFileSync(join(bin, 'hc'), `#!/bin/sh
+case "$1" in
+  label) echo "$@" >> ${JSON.stringify(log)} ;;
+  get) echo "$2" >> ${JSON.stringify(getLog)}; [ -f ${JSON.stringify(state)}/get-"$2" ] || exit 1; cat ${JSON.stringify(state)}/get-"$2" ;;
+  send) printf '%s\\t%s\\n' "$2" "$3" >> ${JSON.stringify(sendLog)}; [ -f ${JSON.stringify(state)}/fail ] && exit 1; exit 0 ;;
+esac
+`, { mode: 0o755 });
   const doc = join(site, 'page.html');
   writeFileSync(doc, '<!doctype html><title>p</title><p>page</p>');
   const venv = join(repo, '.venv', 'bin', 'just-doc');
+  // the PATH starts with the fake hc, and the terminal of this test is T1, not the real one
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HC_TERMINAL_ID: 'T1',
     XDG_CACHE_HOME: join(tmp, 'cache'), XDG_CONFIG_HOME: join(tmp, 'config') };
   const args = (...a) => [doc, '--live', '--port', String(P), '--no-window', ...a];
   const calls = () => { try { return readFileSync(log, 'utf8').trim().split('\n'); } catch { return []; } };
   const last = () => calls().at(-1);
-  const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(100); } return false; };
+  const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await sleep(100); } return false; };
 
   const srv = spawn(venv, args(), { env, stdio: 'ignore' });
   procs.push(srv);
@@ -55,8 +68,142 @@ try {
   for (let i = 0; i < 50 && !stopped; i++) { await sleep(100); try { await fetch(base + '/api/tabs'); } catch { stopped = true; } }
   check('just-doc stopped', stopped);
 
+
+  // ---- waking the assistant (Ctrl+Enter with nobody waiting) ----
+  const post = (path, body = {}) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+  const tabs = async () => (await (await fetch(base + '/api/tabs')).json()).tabs;
+  const tabOf = async key => (await tabs()).find(t => t.id === key);
+  const sends = () => { try { return readFileSync(sendLog, 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')); } catch { return []; } };
+  const gets = term => { try { return readFileSync(getLog, 'utf8').split('\n').filter(l => l === term).length; } catch { return 0; } };
+  const agent = (term, st) => writeFileSync(join(state, 'get-' + term), JSON.stringify({ address: term, status: { app: 'claude-code', state: st } }));
+  const shell = term => writeFileSync(join(state, 'get-' + term), JSON.stringify({ address: term, status: null, foreground: { name: 'bash' } }));
+  const quote = x => /^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replace(/'/g, `'"'"'`)}'`;   // as shlex.quote does
+  const open = (file, term, ...more) => {
+    spawnSync(venv, [file, ...more, '--port', String(P), '--no-window'], { env: { ...env, HC_TERMINAL_ID: term }, timeout: 30000 });
+    return tabs().then(ts => ts.find(t => t.path === file).id);
+  };
+  const run = (file, term, ...more) => {
+    const p = spawn(venv, [file, ...more, '--port', String(P), '--no-window'], { env: { ...env, HC_TERMINAL_ID: term }, stdio: ['ignore', 'pipe', 'pipe'] });
+    p.out = ''; p.stdout.on('data', c => p.out += c); p.stderr.on('data', c => p.out += c);
+    p.done = new Promise(r => p.on('exit', code => r(code)));
+    procs.push(p);
+    return p;
+  };
+  const rname = "my 'odd' page.html";
+  const odd = join(site, rname);
+  writeFileSync(odd, '<!doctype html><title>odd</title><p>odd</p>');
+  const pdf = join(site, 'plain book.pdf');
+  writeFileSync(pdf, '%PDF-1.4\n');
+  spawn(venv, args(), { env, stdio: 'ignore' });
+  await until(async () => { try { return (await tabs()).length === 1; } catch { return false; } }, 8000);
+
+  // an assistant that does not work: told once, with the exact command
+  agent('A1', 'done');
+  const k1 = await open(odd, 'A1', '--live');
+  const h1 = await post(`/api/done?d=${k1}`);
+  check('no one waits: the answer says it looks for the session', h1.listening === false && h1.wake === 'checking', JSON.stringify(h1));
+  check('an assistant that is not working is told', await until(() => sends().length === 1), sends());
+  check('with the hand-over, the quoted path and --live', sends()[0]?.[0] === 'A1'
+    && sends()[0][1] === `The author handed over comments on ${rname} in just-doc. Get them with: just-doc ${quote(odd)} --live --wait`, sends());
+  check('the window gets "sent"', await until(async () => (await tabOf(k1)).wake === 'sent'), JSON.stringify(await tabOf(k1)));
+  const h1b = await post(`/api/done?d=${k1}`);
+  await sleep(1500);
+  check('a second Ctrl+Enter sends no second line', h1b.wake === 'sent' && sends().length === 1, sends());
+  // a --wait takes it: no more wake, and the next hand-over is told again
+  const w1 = run(odd, 'A1', '--live', '--wait');
+  check('a --wait takes the hand-over', await w1.done === 0 && /handed|comment|waiting/i.test(w1.out) && (await tabOf(k1)).wake === '', w1.out);
+  const h1c = await post(`/api/done?d=${k1}`);
+  check('after it was taken, the next hand-over is told again', await until(() => sends().length === 2) && h1c.wake === 'checking', sends());
+
+  // a PDF: no --live in the command
+  agent('A2', 'idle');
+  const k2 = await open(pdf, 'A2');
+  await post(`/api/done?d=${k2}`);
+  check('a PDF: the command has no --live', await until(() => sends().length === 3)
+    && sends()[2][1].endsWith(`Get them with: just-doc ${quote(pdf)} --wait`), sends());
+
+  // never into a plain shell, and not into a terminal that is gone, and not without a terminal
+  shell('S1');
+  writeFileSync(join(site, 'two.html'), '<!doctype html><title>two</title>two');
+  const k3b = await open(join(site, 'two.html'), 'S1', '--live');
+  const h3 = await post(`/api/done?d=${k3b}`);
+  check('a plain shell: nobody could be told', await until(async () => (await tabOf(k3b)).wake === 'none') && h3.wake === 'checking', JSON.stringify(await tabOf(k3b)));
+  check('and nothing is typed into it', sends().length === 3 && gets('S1') >= 1, sends());
+  writeFileSync(join(site, 'three.html'), '<!doctype html><title>three</title>three');
+  const k4 = await open(join(site, 'three.html'), 'GONE', '--live');
+  await post(`/api/done?d=${k4}`);
+  check('a terminal that is gone: nobody could be told', await until(async () => (await tabOf(k4)).wake === 'none') && sends().length === 3);
+  writeFileSync(join(site, 'four.html'), '<!doctype html><title>four</title>four');
+  const k5 = await open(join(site, 'four.html'), '', '--live');
+  const h5 = await post(`/api/done?d=${k5}`);
+  check('no hc terminal: told at once that nobody could be', h5.wake === 'none' && (await tabOf(k5)).wake === 'none' && sends().length === 3, JSON.stringify(h5));
+  agent('S1', 'done');
+  await post(`/api/done?d=${k3b}`);
+  check('a new Ctrl+Enter looks again after "none": the shell became an assistant', await until(() => sends().length === 4) && sends()[3][0] === 'S1', sends());
+
+  // the assistant works: not told yet, told once when it stops, if the hand-over is still there
+  writeFileSync(join(site, 'five.html'), '<!doctype html><title>five</title>five');
+  agent('W1', 'working');
+  const k6 = await open(join(site, 'five.html'), 'W1', '--live');
+  await post(`/api/done?d=${k6}`);
+  check('a working assistant: "busy" in the window', await until(async () => (await tabOf(k6)).wake === 'busy'), JSON.stringify(await tabOf(k6)));
+  await sleep(4500);
+  check('and nothing is sent while it works', sends().length === 4 && gets('W1') >= 2, [sends(), gets('W1')]);
+  agent('W1', 'done');
+  check('it is told once it stopped working', await until(() => sends().length === 5, 8000) && sends()[4][0] === 'W1', sends());
+  check('"sent" in the window', await until(async () => (await tabOf(k6)).wake === 'sent'));
+  await sleep(4000);
+  check('and told only once', sends().length === 5, sends());
+
+  // a --wait takes the hand-over while the assistant works: nothing is sent later
+  writeFileSync(join(site, 'six.html'), '<!doctype html><title>six</title>six');
+  agent('W2', 'working');
+  const k7 = await open(join(site, 'six.html'), 'W2', '--live');
+  await post(`/api/done?d=${k7}`);
+  await until(async () => (await tabOf(k7)).wake === 'busy');
+  const w7 = run(join(site, 'six.html'), 'W2', '--live', '--wait');
+  check('the assistant runs --wait itself and gets it', await w7.done === 0);
+  agent('W2', 'done');
+  await sleep(4500);
+  check('then it is not told', sends().length === 5 && (await tabOf(k7)).wake === '', sends());
+
+  // the tab is closed while the assistant works
+  writeFileSync(join(site, 'seven.html'), '<!doctype html><title>seven</title>seven');
+  agent('W3', 'working');
+  const k8 = await open(join(site, 'seven.html'), 'W3', '--live');
+  await post(`/api/done?d=${k8}`);
+  await until(async () => (await tabOf(k8)).wake === 'busy');
+  await post(`/api/close?d=${k8}`);
+  agent('W3', 'done');
+  await sleep(4500);
+  check('a closed tab: dropped, nothing is sent', sends().length === 5, sends());
+
+  // sending fails: the window is told, and the next Ctrl+Enter tries again
+  writeFileSync(join(site, 'eight.html'), '<!doctype html><title>eight</title>eight');
+  agent('F1', 'done');
+  writeFileSync(join(state, 'fail'), '');
+  const k9 = await open(join(site, 'eight.html'), 'F1', '--live');
+  await post(`/api/done?d=${k9}`);
+  check('hc send fails: "failed" in the window', await until(async () => (await tabOf(k9)).wake === 'failed') && sends().length === 6, sends());
+  rmSync(join(state, 'fail'));
+  await post(`/api/done?d=${k9}`);
+  check('a new Ctrl+Enter sends again', await until(() => sends().length === 7) && (await until(async () => (await tabOf(k9)).wake === 'sent')), sends());
+
+  // a --wait that listens: the hand-over goes to it, no hc call
+  writeFileSync(join(site, 'nine.html'), '<!doctype html><title>nine</title>nine');
+  agent('L1', 'done');
+  const k10 = await open(join(site, 'nine.html'), 'L1', '--live');
+  const w10 = run(join(site, 'nine.html'), 'L1', '--live', '--wait');
+  await until(async () => (await tabOf(k10)).waiting);
+  const h10 = await post(`/api/done?d=${k10}`);
+  check('a --wait listens: nothing is sent', h10.listening === true && h10.wake === '' && await w10.done === 0 && sends().length === 7 && gets('L1') === 0, sends());
+
+  await post('/api/quit');
+  for (let i = 0; i < 50; i++) { await sleep(100); try { await fetch(base + '/api/tabs'); } catch { break; } }
+
   // without hc the document opens as before
-  const nohc = { ...env, PATH: '/usr/bin:/bin' };
+  // (own cache folder: the tabs of the part above are not restored)
+  const nohc = { ...env, PATH: '/usr/bin:/bin', XDG_CACHE_HOME: join(tmp, 'cache-nohc') };
   const s2 = spawn(venv, args(), { env: nohc, stdio: 'ignore' });
   procs.push(s2);
   let up = false;

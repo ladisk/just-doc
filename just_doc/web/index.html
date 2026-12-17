@@ -1569,6 +1569,8 @@ function showNews() {
   let agent = !AT && window.parent.tabWaiting?.(DOC);
   // a hand-over that no --wait has taken: nobody works on it, the assistant has to run --wait
   const lost = !AT && !agent && window.parent.tabPending?.(DOC);
+  // what the server did to tell the assistant of it (see wakeSay in tabs.html)
+  const woken = lost && window.parent.wakeSay?.(window.parent.tabWake?.(DOC), false);
   // The replies come one by one while the assistant works; it is done when it waits again. Right
   // after a hand-over its --wait still counts as waiting for a moment: done needs a pause between.
   if (store.get('waiting', false) && !lost) {
@@ -1585,7 +1587,7 @@ function showNews() {
   const what = state.changes ? `${n} to look at` : `${n} new ${n > 1 ? 'replies' : 'reply'}`;
   el.textContent = ready ? `✓ answers ready · ${what} · n`
     : agent ? 'the assistant waits for your comments · Ctrl+Enter'
-    : lost ? 'handed over · no assistant has picked it up yet'
+    : lost ? 'handed over · ' + (woken || 'no assistant has picked it up yet')
     : working ? `the assistant is answering …` + (replies ? ` ${replies} ${replies === 1 ? 'reply' : 'replies'} so far` : '')
     : `${what} · n`;
   for (const it of $('list').querySelectorAll('.it[data-id]')) it.classList.toggle('new', isNew(state.annots.find(a => a.id === it.dataset.id)));
@@ -1594,6 +1596,8 @@ function showNews() {
 
 // the window calls it when a just-doc --wait starts or stops waiting
 window.showNews = () => showNews();
+// the window shows a message in this viewer (the result of a hand-over, see tabs.html)
+window.notify = (msg, err) => toast(msg, err);
 // a window loaded in the middle of a round (the assistant changed the file) has missed the work
 showNews.worked = true;
 
@@ -1935,6 +1939,7 @@ async function handOverNow() {
   store.set('filed', filed);
   drawList();
   try {
+    window.parent.handingOver?.(DOC, false);
     const r = await fetch(api('/api/done'), { method: 'POST' }), j = await r.json();
     if (!r.ok) throw new Error(j.error);
     // open: a comment that waits for an answer, as --wait counts it
@@ -1946,10 +1951,12 @@ async function handOverNow() {
     drawList();
     if (state.changes?.kind === 'handed') await showChanges('handed', true);
     showNews();
-    toast(!j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --wait'
+    // when nobody waits, the server tries to wake the assistant: what it found comes with the list of tabs
+    const woke = window.parent.handedOver?.(DOC, j.listening, j.wake, false);
+    toast(woke ? woke : !j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --wait'
           : open ? `Handed over ${open} open comment(s)` : 'Handed over, but no comment is open: nothing to answer');
     return true;
-  } catch { toast('Not handed over: the server is not responding', true); }
+  } catch { window.parent.handedOver?.(DOC, true); toast('Not handed over: the server is not responding', true); }
 }
 
 function removeSelected() {

@@ -23,7 +23,8 @@ const check = (name, ok, info = '') => {
 const tmp = mkdtempSync(join(tmpdir(), 'just-doc-groups-'));
 const noHc = join(tmp, 'nohc');
 mkdirSync(noHc);
-writeFileSync(join(noHc, 'hc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+// hc get finds no terminal, so that a Ctrl+Enter here wakes nobody
+writeFileSync(join(noHc, 'hc'), '#!/bin/sh\n[ "$1" = get ] && exit 1\nexit 0\n', { mode: 0o755 });
 const procs = [];
 let ws;
 try {

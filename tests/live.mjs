@@ -36,10 +36,17 @@ const firstLines = path => new Promise((resolve, reject) => {
 });
 
 const tmp = mkdtempSync(join(tmpdir(), 'just-doc-live-'));
-// a do-nothing hc on the PATH, so that the hc labels of the test terminals never reach a real hc
-const noHc = join(tmp, 'nohc');
-mkdirSync(noHc);
-writeFileSync(join(noHc, 'hc'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+// a fake hc on the PATH, so that the hc labels and the lines sent to the test terminals never reach a real hc:
+// `hc get T` answers with the JSON of the file hcstate/get-T (none: no such terminal), `hc send` is noted
+const noHc = join(tmp, 'nohc'), hcState = join(tmp, 'hcstate'), hcSends = join(tmp, 'hc-sends.log');
+mkdirSync(noHc); mkdirSync(hcState);
+writeFileSync(join(noHc, 'hc'), `#!/bin/sh
+case "$1" in
+  get) [ -f ${JSON.stringify(hcState)}/get-"$2" ] || exit 1; cat ${JSON.stringify(hcState)}/get-"$2" ;;
+  send) [ -f ${JSON.stringify(hcState)}/fail ] && exit 1; printf '%s\\t%s\\n' "$2" "$3" >> ${JSON.stringify(hcSends)} ;;
+esac
+exit 0
+`, { mode: 0o755 });
 const procs = [];
 let ws;
 try {
@@ -1742,6 +1749,114 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     const open = await ctrlW('w-open');
     check('Ctrl+w: an open comment keeps its tab', open === 'true,false', open);
     never.closeAllConnections?.(); never.close();
+  }
+
+
+  // 13. Ctrl+Enter with nobody waiting wakes the assistant of the other machine
+  {
+    const sends = () => { try { return readFileSync(hcSends, 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')); } catch { return []; } };
+    const agentIs = (term, st) => writeFileSync(join(hcState, 'get-' + term), JSON.stringify({ status: st ? { app: 'claude-code', state: st } : null }));
+    const tabsNow = async () => (await (await fetch(base + '/api/tabs')).json()).tabs;
+    const said = () => top(`const t = document.getElementById('toast'), f = document.querySelector('iframe.on'), g = f && f.contentDocument && f.contentDocument.getElementById('toast');
+      return t.style.display === 'block' ? t.textContent : g && g.style.display === 'block' ? g.textContent : ''`);
+    const ctrlEnter = () => ev(`d.activeElement && d.activeElement.blur(); d.body.dispatchEvent(new w.KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true})); return 1`);
+    const remoteOpen = async (file, term, ...more) => {
+      spawnSync(venv, [file, ...more, '--no-window', '--port', String(RP)], { env: { ...env(term), WAYLAND_DISPLAY: '', DISPLAY: '' }, stdio: 'ignore', timeout: 60000 });
+      await until(async () => spawnSync(venv, ['--hc-terminal', term, '--print', '--port', String(RP)], { encoding: 'utf8' }).status === 0, 15000);
+      const h = hcm(term, 'fake');
+      const name = 'fake: ' + file.split('/').pop();
+      const t = await until(async () => (await tabsNow()).find(x => x.remote === 'fake' && x.name === name), 10000);
+      await until(() => top(`return document.querySelector('iframe.on')?.src.includes('${t.id}') ? 1 : 0`), 5000);
+      await sleep(1500);
+      return t;
+    };
+    const quote = x => /^[\w@%+=:,./-]+$/.test(x) ? x : `'${x.replace(/'/g, `'"'"'`)}'`;
+    const before = sends().length, before0 = before;
+
+
+    // a live page of this machine, in each state of the assistant
+    const localOpen = async (name, term) => {
+      const file = join(site, name);
+      writeFileSync(file, page(name));
+      run(term, file, '--live');
+      const t = await until(async () => (await tabsNow()).find(x => x.path === file), 10000);
+      await until(() => top(`return document.querySelector('iframe.on')?.src.includes('${t.id}') ? 1 : 0`), 10000)
+        || await top(`show(${JSON.stringify(t.id)}); return 1`);
+      await until(() => ev(`return w.threeOK && !!d.querySelector('#plot .main-svg')`), 20000);
+      await sleep(1000);
+      return { ...t, file };
+    };
+    agentIs('lw1', 'done');
+    const l1 = await localOpen('local wake.html', 'lw1');
+    const helpOpen = await top(`return [document.getElementById('help').classList.contains('open'), document.getElementById('fhint').textContent, document.querySelector('iframe.on')?.src, ${JSON.stringify(l1.id)}]`);
+    await ctrlEnter();
+    check('live page: the window says the assistant session was told, with the command',
+      !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await said()), 8000)), (await said()) + JSON.stringify(helpOpen));
+    check('the line has the quoted path and --live', sends().at(-1)?.[0] === 'lw1'
+      && sends().at(-1)[1] === `The author handed over comments on local wake.html in just-doc. Get them with: just-doc ${quote(l1.file)} --live --wait`, JSON.stringify(sends().slice(-1)));
+    check('the light of its tab says so', /told to run --wait/.test(await top(`return document.querySelector('.tab.on u')?.title || [...document.querySelectorAll('u')].map(u => u.title).join('|')`) || ''));
+    await shot('wake-live-sent.png');
+    await ctrlEnter(); await sleep(1500);
+    check('a second Ctrl+Enter sends no second line', sends().length === before0 + 1, JSON.stringify(sends().slice(before0)));
+    agentIs('lw2', null);
+    await localOpen('local shell.html', 'lw2');
+    await ctrlEnter();
+    check('live page, plain shell: nobody could be told, and how to start --live --wait',
+      !!(await until(async () => /^Handed over, but nobody could be told .*: start just-doc --live --wait$/.test(await said()), 8000)) && sends().length === before0 + 1, await said());
+    await shot('wake-live-none.png');
+    agentIs('lw3', 'working');
+    await localOpen('local busy.html', 'lw3');
+    await ctrlEnter();
+    check('live page, assistant works: it is told when it is done',
+      !!(await until(async () => /^Handed over: the assistant session is busy and is told when it is done/.test(await said()), 8000)) && sends().length === before0 + 1, await said());
+    await shot('wake-live-busy.png');
+    agentIs('lw3', 'done');
+    check('then it is told, and the window says so', !!(await until(async () => /^Handed over: the assistant session was told/.test(await said()), 10000)) && sends().length === before0 + 2, await said());
+    agentIs('lw4', 'done');
+    writeFileSync(join(hcState, 'fail'), '');
+    await localOpen('local fail.html', 'lw4');
+    await ctrlEnter();
+    check('live page, hc send fails: the window says so',
+      !!(await until(async () => /^Handed over, but telling the assistant session failed: start just-doc --live --wait$/.test(await said()), 8000)), await said());
+    await shot('wake-live-failed.png');
+    rmSync(join(hcState, 'fail'));
+
+    const rbefore = sends().length;
+    // a live page of the other machine: an assistant that does not work is told there, with --live in the command
+    const wpage = join(site, 'remote wake.html');
+    writeFileSync(wpage, page('w1'));
+    agentIs('rw1', 'done');
+    const wt = await remoteOpen(wpage, 'rw1', '--live');
+    await ctrlEnter();
+    check('remote live page: the window says the assistant session was told',
+      !!(await until(async () => /^Handed over: the assistant session was told to run --wait/.test(await said()), 8000)), await said());
+    check('the line was sent there, once, with the exact command', sends().length === rbefore + 1 && sends().at(-1)[0] === 'rw1'
+      && sends().at(-1)[1] === `The author handed over comments on remote wake.html in just-doc. Get them with: just-doc ${quote(wpage)} --live --wait`, JSON.stringify(sends().slice(rbefore)));
+    check('the tab list here carries it', (await until(async () => (await tabsNow()).find(x => x.id === wt.id)?.wake === 'sent', 5000)) && (await tabsNow()).find(x => x.id === wt.id).pending);
+    await shot('remote-wake-sent.png');
+
+    // a PDF of the other machine: a plain shell, so nobody could be told
+    const wpdf = join(site, 'remote wake.pdf');
+    spawnSync(join(repo, '.venv', 'bin', 'python'), ['-c', 'import sys; from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(300, 200); w.write(sys.argv[1])', wpdf]);
+    agentIs('rw2', null);
+    const pt = await remoteOpen(wpdf, 'rw2');
+    await until(() => ev(`return w.__ready === true`), 15000);
+    await ctrlEnter();
+    check('remote PDF: a plain shell, the window says nobody could be told',
+      !!(await until(async () => /^Handed over, but nobody could be told .*: start just-doc --wait$/.test(await said()), 8000)), await said());
+    check('and nothing was typed into the shell there', sends().length === rbefore + 1);
+    await shot('remote-wake-none.png');
+    agentIs('rw2', 'working');
+    const pk = join(site, 'remote busy.pdf');
+    spawnSync(join(repo, '.venv', 'bin', 'python'), ['-c', 'import sys; from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(300, 200); w.write(sys.argv[1])', pk]);
+    agentIs('rw3', 'working');
+    const bt = await remoteOpen(pk, 'rw3');
+    await until(() => ev(`return w.__ready === true`), 15000);
+    await ctrlEnter();
+    check('remote PDF, assistant works: the window says it is told when it is done',
+      !!(await until(async () => /^Handed over: the assistant session is busy and is told when it is done/.test(await said()), 8000)), await said());
+    agentIs('rw3', 'done');
+    check('and once it is done it is told there', !!(await until(() => sends().length === rbefore + 2, 10000)) && sends().at(-1)[1].endsWith(`just-doc ${quote(pk)} --wait`), JSON.stringify(sends().slice(rbefore)));
   }
 
   check('no uncaught exceptions', excs.length === 0, excs[0]);

@@ -1898,6 +1898,7 @@ const LIVE = (() => {
     const open = st.annots.filter(a => !a.done && !lastFrom(a)).length;
     try {
       const sent = fieldsOf(st.t.id);
+      window.handingOver(st.t.id, true);
       const r = await fetch(api(st.t, 'api/answers'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                                         body: JSON.stringify({ answers: got, text }) });
       const j = await r.json();
@@ -1912,10 +1913,12 @@ const LIVE = (() => {
       // the marks compare with the page as it is now
       if (st.changes?.kind === 'handed') showChanges(st, 'handed', true); else draw();
       const what = [open && `${open} open comment(s)`, n && `${n} answer(s)`].filter(Boolean).join(' and ');
-      toast(!j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --live --wait'
+      // when nobody waits, the server tries to wake the assistant: what it found comes with the list of tabs
+      const woke = window.handedOver(st.t.id, j.listening, j.wake, true);
+      toast(woke ? woke : !j.listening ? 'Handed over, but nobody is waiting yet: start just-doc with --live --wait'
             : what ? `Handed over ${what}` : 'Handed over, but there is no open comment and no named field');
       return true;
-    } catch (e) { toast('Not handed over: ' + (e.message || 'the server is not responding'), true); }
+    } catch (e) { window.handedOver(st.t.id, true); toast('Not handed over: ' + (e.message || 'the server is not responding'), true); }
   }
 
   // ? : the keys of a live page, filtered with /
@@ -1947,6 +1950,7 @@ const LIVE = (() => {
     if (S[active] && key(e, active)) e.preventDefault();
   });
   let quitAt = 0;
+
   const fhint = msg => { document.getElementById('fhint').textContent = msg; };
 
   // the keys of a live page; true when the key was used

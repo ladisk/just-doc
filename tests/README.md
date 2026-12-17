@@ -93,8 +93,16 @@ opened after 6 s. It uses ports 8967, 8977 and 8987 (`RACE_PORT`, plus 10, plus 
 `labels.mjs` checks the hc labels of a terminal with a fake `hc` on the PATH
 that notes its arguments: open gives `live`, `--wait` `waiting`, Ctrl+Enter
 `live` again, closing the tab and `q` remove the label; without `hc` the
-document still opens. It uses port 8968 (`LABELS_PORT`). The other tests put a
-do-nothing `hc` on the PATH.
+document still opens. The fake `hc get` answers from files, so the test also
+checks waking the assistant (Ctrl+Enter with nobody waiting): the line is sent once
+with the right command (a path with a space and a quote, `--live` or not), never
+into a plain shell, a gone terminal or without a terminal; it is held while the
+assistant works and sent once when that stops, dropped when a `--wait` takes the
+hand-over meanwhile or the tab is closed; a failed `hc send` is reported and the
+next Ctrl+Enter tries again. It uses
+port 8968 (`LABELS_PORT`). The other tests put a fake `hc` on the PATH whose
+`hc get` finds no terminal, and none of them inherits the `HC_TERMINAL_ID` of
+whoever runs them.
 
     node tests/labels.mjs    # exit code 1 if a check fails
 
@@ -114,6 +122,11 @@ folder for screenshots.
 
     node tests/groups.mjs    # exit code 1 if a check fails
 
+The windows say what became of a Ctrl+Enter that nobody waits for, in `smoke.mjs` (PDF
+viewer) and `live.mjs` (live page, and the PDF and the live page of the "other machine"):
+the assistant was told, is busy and is told when done, nobody could be told (plain
+shell), sending failed; the status line and the light of the tab say the same.
+
 `life.mjs` checks how just-doc starts, stays and comes back: a command with no
 just-doc running returns at once and leaves one in a session of its own; killing
 the process group of a `--wait` that started it, or a `SIGHUP`, leaves it
@@ -132,7 +145,7 @@ load and with things that break: a git commit that causes slow conversions does 
 `/api/tabs`, and a PDF that is not in git is copied at once; the list of tabs is read
 while tabs open and close; a conversion is done once for several commands, never seen
 half done, and done again for a file saved meanwhile; a file that is missing for a moment
-keeps its time, one that stays away is gone after 5 s; ssh connections that die or never come up
+keeps its time, one that stays away is gone after 5 s; the quoting of the line that wakes the assistant; ssh connections that die or never come up
 (a comment is still saved, 502 in time, other machines not delayed, `offline` in the list of
 tabs, a Ctrl+Enter not sent twice, a dead shared connection left alone); a Ctrl+Enter for a
 `--wait` that went away is kept, and a `--wait` goes on over a restart; the count of opened

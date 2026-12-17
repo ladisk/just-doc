@@ -26,8 +26,10 @@ try {
   writeFileSync(join(fake, 'chromium'), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
   // no window to raise (and never the real one of the user) until section 3
   writeFileSync(join(fake, 'hyprctl'), `#!/bin/sh\n[ "$1" = clients ] && echo '[]'\nexit 0\n`, { mode: 0o755 });
+  // a do-nothing hc, and no terminal of whoever runs this test: nothing here may reach a real hc
+  writeFileSync(join(fake, 'hc'), `#!/bin/sh\n[ "$1" = get ] && exit 1\nexit 0\n`, { mode: 0o755 });
   for (const n of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) writeFileSync(join(site, `${n}.html`), `<!doctype html><title>${n}</title>${n}`);
-  const env = build => ({ ...process.env, PATH: `${fake}:/usr/bin:/bin`, WAYLAND_DISPLAY: 'fake', DISPLAY: '',
+  const env = build => ({ ...process.env, PATH: `${fake}:/usr/bin:/bin`, WAYLAND_DISPLAY: 'fake', DISPLAY: '', HC_TERMINAL_ID: '',
     XDG_CACHE_HOME: join(tmp, 'cache'), XDG_CONFIG_HOME: join(tmp, 'config'), JUST_DOC_BUILD: build || '' });
   const start = (port, build, name) => {
     const p = spawn(py, ['-c', 'import just_doc; just_doc.main()', join(site, name), '--live', '--port', String(port)],

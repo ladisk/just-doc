@@ -113,7 +113,7 @@ other `--wait` starts within a few seconds.
 | `a` on the card of a change | comment on that change |
 | `gb` | show the page at the cursor as it was before the changes; `gb` or `Esc` goes back |
 | `gh` | history: the rounds so far, each with what you handed over, the answers and the changes; `Enter` shows the document as it was at the end of a round (see "Rounds and history") |
-| `Ctrl` `Enter` | hand the comments over to the `just-doc --wait` that is waiting for them |
+| `Ctrl` `Enter` | hand the comments over to the `just-doc --wait` that is waiting for them; when none waits, just-doc wakes the assistant (see "Waking the assistant") |
 | `s` | strike through the selection: this text should be deleted |
 | `r` | draw a rectangle (for a figure, an equation or code) and comment on it; a click with no drag puts a point instead, for a place with no text |
 | `d` | delete the selected highlight or rectangle (click it first) |
@@ -419,6 +419,27 @@ with `--reply` and given several times.
 
 `--read` prints all comments with their replies, and marks each one that is
 `(done)` or `(answered)`.
+
+### Waking the assistant
+
+When you press `Ctrl+Enter` and no `--wait` listens, just-doc looks at the hc
+terminal that opened the document. If a coding assistant runs in it, just-doc
+types one line into that session with `hc send`:
+
+    The author handed over comments on book.pdf in just-doc. Get them with: just-doc '/home/me/my book.pdf' --wait
+
+The path is quoted for the shell and `--live` is in the command for a live page.
+It never writes into a plain shell and never uses `--force`, so a program that
+waits at a dialog is left alone. While the assistant works, it may run `--wait`
+itself, so just-doc looks again every few seconds and sends the line once it
+stops working, if the hand-over is still not taken. One line is sent for a
+hand-over that is not taken; another `Ctrl+Enter` sends no second one, unless
+nobody could be told the first time. The window says what happened, in the
+message and in the status line (the title of the light of the tab for a live
+page): the assistant session was told, it is busy and is told when it is done,
+or nobody could be told (no hc terminal, a plain shell, the terminal is gone,
+`hc send` failed) and you have to start `--wait`. For a document of another
+machine the just-doc there does this with its hc.
 
 ### When the document changes
 
@@ -917,7 +938,7 @@ comment leaves the list and the page at the next `Ctrl` `Enter`.
 | `d` / `u` | delete the selected comment / undo the delete |
 | `c` | hide or show the comment panel |
 | `Esc` | unselect the comment |
-| `Ctrl` `Enter` | hand the comments and the answers over to the `just-doc --live --wait` that waits |
+| `Ctrl` `Enter` | hand the comments and the answers over to the `just-doc --live --wait` that waits; when none waits, just-doc wakes the assistant (see "Waking the assistant") |
 | `q` `y` | stop just-doc and close its windows |
 | `?` | show or hide the list of these keys; `/` filters it |
 

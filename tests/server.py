@@ -382,6 +382,15 @@ def waiting(tabs):
     tabs.close(key)
 
 
+def wake_line():
+    """The line that wakes the assistant is quoted for the shell."""
+    path = SITE / "a b" / "it's here.pdf"
+    check("the wake line quotes the path for the shell",
+          jd.wake_message(path, False) == "The author handed over comments on it's here.pdf in just-doc. Get them with: "
+          f"just-doc '{SITE}/a b/it'\"'\"'s here.pdf' --wait")
+    check("and has --live for a live page", jd.wake_message(SITE / "p.html", True).endswith(f"just-doc {SITE}/p.html --live --wait"))
+
+
 def restarted():
     """A --wait goes on when its just-doc is started again, and ends when it is quit."""
     doc = SITE / "r.pdf"
@@ -464,7 +473,7 @@ try:
             sys.exit(f"port {number} is in use; set SERVER_PORT")
     here = serve(PORT)
     for test in (lambda: commits(here), shared_state, conversions, lambda: vanishing(here), lambda: machines(here),
-                 lambda: waiting(here), restarted, lambda: small_things(here)):
+                 lambda: waiting(here), wake_line, restarted, lambda: small_things(here)):
         try:
             test()
         except Exception as exc:  # noqa: BLE001

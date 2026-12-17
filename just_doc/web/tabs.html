@@ -238,6 +238,36 @@ const waits = {};    // document id -> whether a just-doc --wait waits for it
 window.tabWaiting = id => waits[id];
 const pending = {};  // document id -> whether a Ctrl+Enter in it was not taken by a --wait yet
 window.tabPending = id => pending[id];
+const wakes = {};    // document id -> what the server does to tell the assistant of that Ctrl+Enter ("" none, or a key of WAKE)
+window.tabWake = id => wakes[id];
+// what the author is told for a hand-over that no --wait listens for; the server finds out later whether
+// the assistant could be woken, and the answer to Ctrl+Enter only says that it looks (checking)
+const WAKE = {
+  checking: () => 'looking for the assistant session …',
+  sent: () => 'the assistant session was told to run --wait',
+  busy: () => 'the assistant session is busy and is told when it is done',
+  none: cmd => `nobody could be told (no assistant session found): ${cmd}`,
+  failed: cmd => `telling the assistant session failed: ${cmd}`,
+};
+const waitCommand = live => `start just-doc ${live ? '--live ' : ''}--wait`;
+// the state as a phrase, or '' (no such state: an older just-doc, or a --wait listens)
+window.wakeSay = (state, live) => WAKE[state]?.(waitCommand(live)) || '';
+window.wakeToast = (state, live) => {
+  const say = window.wakeSay(state, live);
+  return say && (state === 'none' || state === 'failed' ? 'Handed over, but ' : 'Handed over: ') + say;
+};
+// The hand-overs made in this window that wait for their result: it comes with the list of tabs, and may
+// come before the answer to Ctrl+Enter is handled, so handingOver is called before the request is sent.
+const watching = {}, wakeFrom = {};
+window.handingOver = (id, live) => { watching[id] = live; wakeFrom[id] = wakes[id]; };
+// the answer to Ctrl+Enter: the text for the message, or null (a --wait listens, or an older just-doc)
+window.handedOver = (id, listening, state, live) => {
+  const now = wakes[id];
+  if (now !== wakeFrom[id] && WAKE[now]) state = now;
+  if (listening || !WAKE[state]) { delete watching[id]; return null; }
+  if (state !== 'checking' && state !== 'busy') delete watching[id];
+  return window.wakeToast(state, live);
+};
 let opened = +(sessionStorage.getItem('opened') || -1);   // the last "open" request that was shown
 let known = [];      // the documents that this window has had in its last list of tabs
 try { known = JSON.parse(sessionStorage.getItem('known')) || []; } catch {}
@@ -285,7 +315,11 @@ const inGroup = g => tabs.filter(t => groupOf(t) === g);
 // the light of tabs: green while a --wait waits for one of them, orange for a Ctrl+Enter not taken yet
 const light = ts => {
   if (ts.some(t => t.waiting)) { const u = el('u', 'wait'); u.title = 'an assistant waits for your Ctrl+Enter'; return u; }
-  if (ts.some(t => t.pending)) { const u = el('u'); u.title = 'handed over; no assistant took it yet'; return u; }
+  if (ts.some(t => t.pending)) {
+    const u = el('u'), say = window.wakeSay(ts.find(t => t.pending && t.wake)?.wake, ts.some(t => t.live));
+    u.title = 'handed over; ' + (say || 'no assistant took it yet');
+    return u;
+  }
   return null;
 };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -487,7 +521,18 @@ function sync(msg) {
 // what changed in one tab
 function syncTab(t) {
   const f = frames[t.id], rev = t.id in revs && revs[t.id] !== t.rev, file = t.id in files && files[t.id] !== t.file;
-  const waiting = !t.live && (waits[t.id] !== t.waiting || pending[t.id] !== t.pending);
+  const wake = t.wake || '', woke = wakes[t.id] !== wake;
+  const waiting = !t.live && (waits[t.id] !== t.waiting || pending[t.id] !== t.pending || woke);
+  wakes[t.id] = wake;
+  // the result of a hand-over made here (see handedOver)
+  if (woke && t.id in watching) {
+    if (WAKE[wake]) {
+      // a PDF says it in its own viewer, where the first message was
+      const say = f?.contentWindow?.notify;
+      (t.live || !say ? toast : say)((t.id === active ? '' : t.name + ': ') + window.wakeToast(wake, watching[t.id]));
+      if (wake !== 'busy' && wake !== 'checking') delete watching[t.id];
+    } else delete watching[t.id];
+  }
   revs[t.id] = t.rev;
   files[t.id] = t.file;
   if (!t.live) { waits[t.id] = t.waiting; pending[t.id] = t.pending; }

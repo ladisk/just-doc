@@ -177,7 +177,11 @@ yourself (no http server, no port) and never send the author a URL instead.
 
    Keep a --wait running for as long as the review goes on, and do not end
    your turn without one: an idle session does not notice a Ctrl+Enter, and
-   the author waits in vain.
+   the author waits in vain. If you do not wait, just-doc tries to wake you: when
+   the author presses Ctrl+Enter and no --wait listens, it types one line into
+   your hc terminal once you are not working, "The author handed over comments
+   on NAME in just-doc. Get them with: just-doc '/full/path' [--live] --wait".
+   Run exactly that command; it prints the comments at once.
 
    When the window cannot show the document (a broken PDF, a picture that
    cannot be decoded, a page whose file is gone), the command that opened it,
@@ -1288,6 +1292,42 @@ def export(doc):
     return out, count
 
 
+def hc_session(terminal):
+    """Say what runs in the hc terminal: "working" or "agent" (a coding assistant that does not work), "plain" (a shell),
+    "gone" (no such terminal, or no hc) or "unknown" (hc did not answer in time or in a way we know)."""
+    try:
+        out = subprocess.run(["hc", "get", terminal], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    except OSError:
+        return "gone"
+    except subprocess.SubprocessError:
+        return "unknown"
+    if out.returncode:
+        return "gone"
+    try:
+        status = json.loads(out.stdout).get("status")
+    except (ValueError, AttributeError):
+        return "unknown"
+    # a plain shell has no status; an assistant has the app and its state
+    if not isinstance(status, dict) or not status.get("app"):
+        return "plain"
+    return "working" if status.get("state") == "working" else "agent"
+
+
+def hc_send(terminal, text):
+    """Type ``text`` and Enter into the hc terminal; whether hc did it. Never with --force: a dialog is left alone."""
+    try:
+        return subprocess.run(["hc", "send", terminal, text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def wake_message(doc, live):
+    """The one line that tells an assistant of a hand-over, with the exact command (the path quoted for the shell)."""
+    command = f"just-doc {shlex.quote(str(doc))}{' --live' if live else ''} --wait"
+    return f"The author handed over comments on {doc.name} in just-doc. Get them with: {command}"
+
+
 class Tabs:
     """The documents that are open in the window, one per tab.
 
@@ -1306,6 +1346,7 @@ class Tabs:
         self.handed = {}     # id -> how often Ctrl+Enter was pressed in the document
         self.taken = {}      # id -> how many of those a --wait has seen
         self.waiting = {}    # id -> the --wait commands that are waiting now
+        self.wake = {}       # id -> how waking the assistant for the hand-over that is not taken went, see wake_session
         self.left = {}       # id -> when a --wait that asks again stopped waiting (time.monotonic)
         self.stamp = {}      # id -> the time of the last change of the file that the window knows of
         self.mtimes = {}     # id -> the time of the last change of the file, as seen last
@@ -1384,6 +1425,7 @@ class Tabs:
             if self.docs.pop(key, None) is not None:
                 self.live.discard(key)
                 self.remote.pop(key, None)
+                self.wake.pop(key, None)
                 if self.focus == key:
                     self.focus = next(reversed(self.docs), None)
                 self.version += 1
@@ -1412,16 +1454,16 @@ class Tabs:
         """Note the file time of a remote document and the count of changes of its comments there.
 
         A new file time makes the window load the document again, a new count its comments.
-        ``wait`` is the (waiting, waits, pending) of its tab there: the light of the tab here.
+        ``wait`` is the (waiting, waits, pending, wake) of its tab there: the light of the tab here.
         """
         with self.changed:
             info = self.remote.get(key)
             if info is None:
                 return
             if wait is not None:
-                old = (info.get("waiting"), info.get("waits"), info.get("pending"))
+                old = (info.get("waiting"), info.get("waits"), info.get("pending"), info.get("wake"))
                 if old != wait:
-                    info["waiting"], info["waits"], info["pending"] = wait
+                    info["waiting"], info["waits"], info["pending"], info["wake"] = wait
                     self.version += 1
                     self.changed.notify_all()
             if (info.get("file"), info.get("rev", 0)) != (stamp, rev):
@@ -1590,11 +1632,69 @@ class Tabs:
             self.changed.notify_all()
 
     def hand(self, key):
-        """Note a Ctrl+Enter; return whether a --wait is there to get it."""
+        """Note a Ctrl+Enter; return ``(listening, wake)``.
+
+        ``listening``: a --wait is there to get it. ``wake``: what is done for the assistant when none
+        is (see ``wake_session``): "" when one listens, else "checking", "busy", "sent", "failed" or "none".
+        """
         with self.changed:
             self.handed[key] = self.handed.get(key, 0) + 1
+            listening = self.listens(key)
+            if listening:
+                self.wake.pop(key, None)
+            # one message for a hand-over that is not taken; a new Ctrl+Enter tries again only when nobody could be told
+            elif self.wake.get(key, "none") in ("none", "failed"):
+                term = self.terms.get(key)
+                self.wake[key] = "checking" if term else "none"
+                if term:
+                    threading.Thread(target=self.wake_session, args=(key, term), daemon=True).start()
+            self.version += 1
             self.changed.notify_all()
-            return self.listens(key)
+            return listening, "" if listening else self.wake.get(key, "")
+
+    def _wake_wanted(self, key):
+        """Whether the hand-over of ``key`` is still waiting for an assistant. Call with ``self.changed`` held."""
+        return (key in self.docs and not self.quit and not self.stopping and self.handed.get(key, 0) > self.taken.get(key, 0)
+                and not self.listens(key))
+
+    def _wake_set(self, key, state):
+        with self.changed:
+            if self.wake.get(key) != state:
+                self.wake[key] = state
+                self.version += 1
+                self.changed.notify_all()
+
+    def wake_session(self, key, terminal):
+        """Tell the coding assistant in the hc terminal of a document that the author handed comments over.
+
+        Runs in a thread of its own, as hc takes its time. A plain shell is never written to. While the
+        assistant works it may run --wait itself, so this looks again every few seconds and sends the
+        message once it stops working, if the hand-over is still not taken. The result is in
+        ``self.wake[key]`` for the window: "busy" (told when it is done), "sent", "failed" (hc did not
+        send) or "none" (no terminal, or a shell in it).
+        """
+        while True:
+            with self.changed:
+                if not self._wake_wanted(key):
+                    # taken, closed or stopped: nothing to say any more
+                    if self.wake.get(key) in ("checking", "busy"):
+                        self.wake.pop(key, None)
+                    return
+                doc, live = self.docs[key], key in self.live
+            state = hc_session(terminal)
+            if state == "working":
+                self._wake_set(key, "busy")
+                time.sleep(3)
+                continue
+            if state != "agent":
+                self._wake_set(key, "failed" if state == "unknown" else "none")
+                return
+            with self.changed:
+                if not self._wake_wanted(key):
+                    continue
+            ok = hc_send(terminal, wake_message(doc, live))
+            self._wake_set(key, "sent" if ok else "failed")
+            return
 
     def wait(self, key, seconds, gone=lambda: False):
         """Wait for a Ctrl+Enter that no --wait has seen yet; False when none came in time.
@@ -1615,6 +1715,7 @@ class Tabs:
                 while not gone():
                     if self.handed.get(key, 0) > self.taken.get(key, 0):
                         self.taken[key] = self.handed[key]
+                        self.wake.pop(key, None)
                         return True
                     left = end - time.monotonic()
                     asks_again = left <= 0
@@ -1638,6 +1739,7 @@ class Tabs:
         """Leave the Ctrl+Enter that a --wait took to the next one: its answer did not arrive."""
         with self.changed:
             self.taken[key] = self.handed[key] - 1
+            self.wake.pop(key, None)
             self.version += 1
             self.changed.notify_all()
 
@@ -1686,7 +1788,7 @@ class Tabs:
                        "root": info.get("root") or str(PurePosixPath(info["path"]).parent)}
                 # whether a --wait there waits for it (the light of the tab)
                 tab.update({"waiting": bool(info.get("waiting")), "waits": info.get("waits", 0),
-                            "pending": bool(info.get("pending")),
+                            "pending": bool(info.get("pending")), "wake": info.get("wake") or "",
                             # the machine did not answer the last time it was asked
                             "offline": bool(info.get("offline"))})
                 if live:
@@ -1707,6 +1809,8 @@ class Tabs:
                          "file": self.stamp[key], "waiting": self.listens(key), "waits": self.waiting.get(key, 0),
                          # a Ctrl+Enter that no --wait has taken yet
                          "pending": self.handed.get(key, 0) > self.taken.get(key, 0),
+                         # what is done to tell the assistant of it: "checking", "busy", "sent", "failed", "none"
+                         "wake": self.wake.get(key, "") if self.handed.get(key, 0) > self.taken.get(key, 0) else "",
                          "terminal": self.terms.get(key), "root": self.roots[key],
                          # how the window loaded it: null not yet, "" shown, else the error the author sees
                          "load": self.load_error(key) or ("" if key in self.load else None)})
@@ -2083,7 +2187,7 @@ def watch_remote(tabs):
                 tab = there.get(info["id"])
                 if tab and (info["target"], info["port"]) == where:
                     tabs.remote_file(key, tab["file"], tab.get("rev", 0),
-                                     (bool(tab.get("waiting")), tab.get("waits", 0), bool(tab.get("pending"))))
+                                     (bool(tab.get("waiting")), tab.get("waits", 0), bool(tab.get("pending")), tab.get("wake") or ""))
         finally:
             asking.discard(where)
 
@@ -2431,7 +2535,8 @@ def make_handler(tabs):
                 except (OSError, KeyError, ValueError) as exc:
                     self._json(400, {"error": str(exc)})
                     return
-                self._json(200, {"ok": True, "round": number, "listening": tabs.hand(key)})
+                listening, wake = tabs.hand(key)
+                self._json(200, {"ok": True, "round": number, "listening": listening, "wake": wake})
                 return
             if route == "/api/open":
                 # a web page cannot send JSON to another address, so this comes from the just-doc command
@@ -2555,7 +2660,8 @@ def make_handler(tabs):
                     new_round(doc)
                 except (OSError, RuntimeError):
                     pass
-                self._json(200, {"ok": True, "listening": tabs.hand(key)})
+                listening, wake = tabs.hand(key)
+                self._json(200, {"ok": True, "listening": listening, "wake": wake})
                 return
             if route == "/api/reply":
                 try:

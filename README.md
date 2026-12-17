@@ -963,7 +963,16 @@ mouse, found again by the nearest element with an id or `data-src` around it
 and the `path` from there, if the element there now has the same tag and some
 of the words of `text` (else it is detached); in a plot or a drawing (`svg`, `canvas`) it is put on
 that element with an id itself. A comment that cannot be placed stays in the
-list, marked `detached`, and is never dropped. So give sections, figures and
+list, marked `detached`, and is never dropped. It is marked so about 3 s after
+the page was loaded, because a script may still draw the element; the mark goes when it is
+found later.
+
+When the scripts of the page change it, the comments are placed again by
+themselves, and their marks follow a box that is scrolled or a layout that
+changes. A page that changes all the time (an animation, a live plot) is looked at a
+few times a second at most.
+
+So that a comment finds its element again, give sections, figures and
 plots an `id`, and where it helps `data-src="plots.py:120"` for the code that
 makes them; then a comment stays in place when the page is rewritten, and the
 assistant knows where to change it. When an id has to change, the new element

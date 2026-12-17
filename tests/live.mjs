@@ -1638,6 +1638,79 @@ open(sys.argv[1], "wb").write(b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.
     check('typing: it shows its page again when its file changes', !!(await until(() => top(`return frames[tabs.find(t => t.name === 'other.html').id].contentDocument?.title === 'other 2'`), 8000)));
   }
 
+  // ---- the marks follow the page: what its scripts draw again, scrolled boxes, long pages ----
+  {
+    const at = new Date(Date.now() - 60000);
+    const show = async (name, body, annots) => {
+      const f = join(site, name + '.html'), json = join(site, name + '.live.comments.json');
+      if (annots) writeFileSync(json, JSON.stringify({ doc: name + '.html', kind: 'live', annots: annots.map((a, i) => ({ id: 'k' + i, n: i + 1, kind: 'text', comment: 'c' + i, created: '2026-01-01T00:00:00Z', replies: [], ...a })) }));
+      writeFileSync(f, `<!doctype html><meta charset="utf-8"><title>${name}</title><style>body { margin: 30px; font: 16px sans-serif }</style>${body}`); utimesSync(f, at, at);
+      run('t18', f, '--live');
+      await until(() => ev(`return d.title === '${name}' && !!d.getElementById('__jd_marks')`), 15000);
+      return json;
+    };
+    const quote = (q, id = null, o = {}) => ({ text: q, anchor: { id, src: null, path: null, selector: 'body > p:nth-of-type(1)', tag: 'p', quote: q, prefix: '', suffix: '', ...o } });
+    // how far the mark of comment k is from the left top corner of the element, null without a mark
+    const off = (k, q) => `(() => { const m = d.querySelector('#__jd_hl [data-id="${k}"]'), e = d.querySelector('${q}'); if (!m || !e) return null; const r = m.getBoundingClientRect(), s = e.getBoundingClientRect(); return Math.round(Math.abs(r.left - s.left) + Math.abs(r.top - s.top)); })()`;
+    const lost = () => top(`return (document.getElementById('list').textContent.match(/not found on the page/g) || []).length`);
+    const frames = n => ev(`return new Promise(r => { let n = ${n}; (function f() { n-- ? w.requestAnimationFrame(f) : r(1); })(); })`);
+
+    // an element that a script draws some time after the load, draws again, and takes away
+    const json = await show('follow', `<div id="top" style="height:20px"></div><div id="box"></div><p id="other">Other words of the page.</p>
+<details id="more"><summary>more</summary><div style="height:150px"></div></details>
+<div id="scroll" style="height:120px;overflow:auto"><p id="inner">Inner words of a box.</p><div style="height:600px"></div></div><p id="low">Low words of the page.</p><div style="height:2000px"></div>
+<script>window.render = () => document.getElementById('box').innerHTML = '<p>Alpha beta gamma delta</p>'; setTimeout(render, 2500);</script>`,
+      [quote('Alpha beta'), quote('Inner words', 'inner'), quote('Low words', 'low'), quote('Other words', 'other')]);
+    const bytes = () => readFileSync(json, 'utf8'), first = bytes();
+    check('follow: what a script draws seconds after the load gets its mark at once', !!(await until(() => ev(`return !!d.querySelector('#box p')`), 8000, 20)) && !!(await until(async () => (await ev(`return ${off('k0', '#box p')}`)) < 3, 700, 50)));
+    await until(() => top(`return document.querySelectorAll('#list .it').length === 4`), 3000);
+    check('follow: the list does not call it lost', (await lost()) === 0);
+    await ev(`w.render(); return 1`); await sleep(350);
+    check('follow: drawn again by a script it keeps its mark', (await ev(`return ${off('k0', '#box p')}`)) < 3 && (await ev(`return d.querySelectorAll('#__jd_hl [data-id]').length`)) === 4);
+    await shot('20-drawn-again.png');
+
+    // scrolled and moved: the mark is there in the next frames, not after the next second
+    const scrolled = [];
+    for (const y of [40, 10, 60, 25]) { await ev(`d.getElementById('scroll').scrollTop = ${y}; return 1`); await frames(3); scrolled.push(await ev(`return ${off('k1', '#inner')}`)); }
+    check('follow: a mark in a scrolled box goes with it at once', scrolled.every(x => x !== null && x < 3), scrolled.join());
+    const moved = [];
+    for (const js of [`d.getElementById('more').open = true`, `d.getElementById('top').style.height = '90px'`, `d.getElementById('more').open = false`, `d.styleSheets[0].insertRule('#top { padding-top: 33px }')`]) {
+      await ev(`${js}; return 1`); await sleep(350); moved.push(await ev(`return ${off('k2', '#low')}`)); }
+    check('follow: marks move with the layout (an opened box, a style, a style sheet)', moved.every(x => x !== null && x < 3), moved.join());
+
+    // a field that is written in while the page draws itself all the time; nothing is saved by that
+    await sleep(2500);
+    check('follow: placing saves nothing when every comment is found', bytes() === first);
+    await select('other', 0, 5); await press('a');
+    await until(() => ev(`return d.activeElement?.id === 'ed'`), 3000); await sleep(400);
+    await cmd('Input.insertText', { text: 'half a comment' });
+    await ev(`const e = d.getElementById('ed'); e.setSelectionRange(3, 5); e.mine = 1; w.n = 0; (function f() { w.render(); if (++w.n % 20 === 0) d.getElementById('box').replaceChildren(); if (!w.stop) w.requestAnimationFrame(f); })(); return 1`);
+    const before = bytes(); await sleep(2500);
+    check('follow: a page that draws itself all the time leaves the open field alone', (await ev(`const e = d.getElementById('ed'); return [e?.mine, e?.value, e?.selectionStart, e?.selectionEnd, d.activeElement === e].join()`)) === '1,half a comment,3,5,true');
+    check('follow: and causes no saves', bytes() === before && JSON.parse(before).annots.every(a => !a.detached));
+    await ev(`w.stop = 1; d.getElementById('ed').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return 1`);
+    // taken away for good: listed as not found, and back when it is drawn again
+    await sleep(300); await ev(`d.getElementById('box').replaceChildren(); return 1`);
+    check('follow: an element taken away is listed as not found', !!(await until(async () => (await lost()) === 1, 3000)));
+    await ev(`w.render(); return 1`);
+    check('follow: and is found when it is drawn again', !!(await until(async () => (await lost()) === 0 && (await ev(`return ${off('k0', '#box p')}`)) < 3, 3000)));
+
+    // a long page: one read of its text for all comments, and few of them while it changes all the time
+    const long = Array.from({ length: 1500 }, (_, i) => `<p>Paragraph ${i} ${'with some words in it that make a line of text '.repeat(6)}</p>`).join('');
+    const N = 30, near = { selector: 'body > p:nth-of-type(3)' };
+    const longJson = await show('long', `<p id="count">0</p>${long}`, [...Array.from({ length: N }, (_, i) => quote(`Paragraph ${i * 40} with`, null, near)), quote('words that are nowhere', null, { selector: 'body > b' })]);
+    await until(async () => stored(longJson)[N]?.detached && (await lost()) === 1, 15000);
+    check('follow: long page: every comment is placed', (await ev(`return d.querySelectorAll('#__jd_hl [data-id]').length`)) === N);
+    await top(`window.slow = []; new PerformanceObserver(l => { for (const e of l.getEntries()) slow.push(Math.round(e.duration)); }).observe({ entryTypes: ['longtask'] }); return 1`);
+    run('t18', join(site, 'long.html'), '--live', '--reply', '3', 'an answer', '--from', 'bot');
+    await until(() => top(`return /an answer/.test(document.getElementById('list').textContent)`), 8000); await sleep(300);
+    const slow = await top(`return slow`);
+    check('follow: long page: a reply does not hold up the window', Math.max(0, ...slow) < 400, `longest ${slow} ms`);
+    const reads = await ev(`const make = d.createTreeWalker; let n = 0; d.createTreeWalker = function (...a) { n++; return make.apply(this, a); };
+      return new Promise(done => { const from = w.performance.now(); let i = 0; (function f() { d.getElementById('count').textContent = ++i; if (w.performance.now() - from < 3000) w.requestAnimationFrame(f); else { delete d.createTreeWalker; done([n, i]); } })(); })`);
+    check('follow: a page that changes in every frame is read a few times a second only', reads?.[0] >= 1 && reads[0] <= 24 && reads[1] > 24, `${reads} reads, frames in 3 s`);
+  }
+
   check('no uncaught exceptions', excs.length === 0, excs[0]);
 } catch (e) {
   check('test run', false, e.stack || String(e));

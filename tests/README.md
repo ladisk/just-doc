@@ -52,7 +52,11 @@ server that answers without the list, and `a` while another field is open. Nor i
 the checks of `smoke.mjs`, the fields filled in stay after a new version and a
 reload of the window, a card that is built again keeps its text, caret and the
 keyboard, a restarted just-doc does not change the tab, a link to another site
-opens outside the page, and a frame that went there does not stop the other tabs. A picture that cannot be
+opens outside the page, and a frame that went there does not stop the other tabs. The marks follow
+the page: what a script draws late or draws again keeps its mark, a scrolled box and a changed
+layout take their marks along, an element taken away is listed as not found until it is back,
+nothing is saved by it and an open field is left alone; a long page with 30 comments does not hold up
+the window, and one that changes in every frame is read a few times a second only. A picture that cannot be
 decoded and a live page whose file is gone give their error in the tab, to the
 command and to `--wait` (status 1); the error goes when the file is back.
 For `--hc-machine` it starts a second just-doc on port 8963 as the "other

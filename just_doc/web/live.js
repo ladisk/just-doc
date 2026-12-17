@@ -31,40 +31,66 @@ const LIVE = (() => {
   
   // ---- anchoring ----
 
-  // the text of root with runs of white space as one space, and for each character its text node and offset
-  function textIndex(root) {
-    const doc = root.ownerDocument, map = [];
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n =>
-      n.parentElement?.closest('script, style, noscript, template, #__jd_marks') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
-    let str = '', space = true;
-    for (let n; (n = walker.nextNode());) {
-      const v = n.nodeValue;
-      for (let i = 0; i < v.length; i++) {
-        const blank = /\s/.test(v[i]);
-        if (blank && space) continue;
-        str += blank ? ' ' : v[i];
-        map.push([n, i]);
-        space = blank;
-      }
-    }
-    return { str, map };
+  // What the comments placed in one pass share (place), so that a long page is read once and not for
+  // each comment: what make gives for key; outside a pass it is made every time.
+  let shared = null;
+  function once(key, make) {
+    if (!shared) return make();
+    if (!shared.has(key)) shared.set(key, make());
+    return shared.get(key);
   }
 
-  // the occurrences of the quote in root, the one with the best matching text around it first
+  // the text of root with runs of white space as one space (str), its text nodes and where each starts in str
+  const textIndex = root => once(root, () => {
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: n =>
+      n.nodeType === 3 ? NodeFilter.FILTER_ACCEPT
+      : /^(script|style|noscript|template)$/.test(n.localName) || n.id === '__jd_marks' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
+    const parts = [], nodes = [], starts = [];
+    let length = 0, space = true;
+    for (let n; (n = walker.nextNode());) {
+      let v = n.nodeValue.replace(/\s+/g, ' ');
+      if (space && v[0] === ' ') v = v.slice(1);
+      if (!v) continue;
+      parts.push(v);
+      nodes.push(n);
+      starts.push(length);
+      length += v.length;
+      space = v.endsWith(' ');
+    }
+    return { str: parts.join(''), nodes, starts };
+  });
+
+  // the text node and the offset in it of character at of a textIndex
+  function nodeAt({ str, nodes, starts }, at) {
+    let lo = 0, hi = nodes.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= at) lo = m; else hi = m - 1; }
+    const v = nodes[lo].nodeValue;
+    // white space at its start that belongs to the space before it was left out
+    let left = at - starts[lo], space = str[starts[lo]] !== ' ';
+    for (let i = 0; i < v.length; i++) {
+      const blank = /\s/.test(v[i]);
+      if (blank && space) continue;
+      if (!left--) return [nodes[lo], i];
+      space = blank;
+    }
+  }
+
+  // the occurrences of the quote in root, the one with the best matching text around it first; sure: all of
+  // the text around it matches
   function findText(root, quote, prefix = '', suffix = '') {
     const q = norm(quote);
     if (!q || !root) return [];
-    const { str, map } = textIndex(root), hits = [];
+    const index = textIndex(root), str = index.str, hits = [];
     for (let at = str.indexOf(q); at >= 0; at = str.indexOf(q, at + 1)) {
       const score = (prefix && str.slice(Math.max(0, at - prefix.length), at) === prefix ? 2 : 0)
                   + (suffix && str.slice(at + q.length, at + q.length + suffix.length) === suffix ? 1 : 0);
-      hits.push({ at, end: at + q.length, score, str, map });
+      hits.push({ at, end: at + q.length, score, index, sure: score === (prefix ? 2 : 0) + (suffix ? 1 : 0) });
     }
     return hits.sort((a, b) => b.score - a.score);
   }
 
   function toRange(doc, h) {
-    const r = doc.createRange(), [n1, i1] = h.map[h.at], [n2, i2] = h.map[h.end - 1];
+    const r = doc.createRange(), [n1, i1] = nodeAt(h.index, h.at), [n2, i2] = nodeAt(h.index, h.end - 1);
     r.setStart(n1, i1);
     r.setEnd(n2, i2 + 1);
     return r;
@@ -132,7 +158,7 @@ const LIVE = (() => {
     if (base) {
       if (a.kind === 'text') {
         const h = findText(base, an.quote ?? a.text, an.prefix, an.suffix)[0];
-        if (h) return { range: toRange(doc, h) };
+        if (h) return { range: toRange(doc, h), sure: h.sure };
         // text that was changed stays on the element with the id; one found below it by its old place only
         // when it still has some of the words, else it is another element that stands there now
         if (an.path) {
@@ -154,11 +180,11 @@ const LIVE = (() => {
       // by the selector, else the element of that tag around its text
       const h = an.quote && findText(doc.body, an.quote)[0];
       let el = placed(doc, null, an);
-      try { el ||= h ? elementOf(h.map[h.at][0]).closest(an.tag ? CSS.escape(an.tag) : '*') : null; } catch {}
+      try { el ||= h ? elementOf(nodeAt(h.index, h.at)[0]).closest(an.tag ? CSS.escape(an.tag) : '*') : null; } catch {}
       return el ? { el } : null;
     }
     const h = findText(doc.body, an.quote ?? a.text, an.prefix, an.suffix)[0];
-    if (h) return { range: toRange(doc, h) };
+    if (h) return { range: toRange(doc, h), sure: h.sure };
     if (an.selector) try {
       const el = doc.querySelector(an.selector);
       if (el && alike(el, an.quote ?? a.text)) return { el };
@@ -169,10 +195,11 @@ const LIVE = (() => {
   // whether the text of el has at least a third of the words (of three letters or more) of quote
   function alike(el, quote) {
     const words = s => new Set((norm(s).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []));
-    const q = words(quote), t = words(el.textContent);
+    const q = words(quote), t = once('words', () => new Map());
+    if (!t.has(el)) t.set(el, words(el.textContent));
     if (!q.size) return false;
     let n = 0;
-    for (const w of q) if (t.has(w)) n++;
+    for (const w of q) if (t.get(el).has(w)) n++;
     return n * 3 >= q.size;
   }
 
@@ -202,13 +229,13 @@ const LIVE = (() => {
   }
 
   // the slide that a deck shows now; null on a page that is not a deck
-  function shownSlide(doc) {
+  const shownSlide = doc => once('slide', () => {
     const w = doc.defaultView;
     for (const x of doc.body?.querySelectorAll('*') || []) {
       if (isSlide(x)) return [...x.parentElement.children].find(y => y.localName === x.localName && w.getComputedStyle(y).display !== 'none') || null;
     }
     return null;
-  }
+  });
 
   // In a deck an area, a pin or an element comment is on the slide that is shown, never on the page
   // around it (<body>, <html> or a box that holds all the slides): that is shown with every slide.
@@ -377,7 +404,7 @@ const LIVE = (() => {
   function listChanged(st, first) {
     const before = st.news || 0;
     if (first) firstLook(st);
-    place(st, first);
+    place(st);
     showNews(st);
     draw();
     if (!first && st.news > before && !st.editing) toast(`${st.news} new ${st.news > 1 ? 'replies' : 'reply'} — n goes to the next one`);
@@ -390,19 +417,82 @@ const LIVE = (() => {
     if (!st.looked) { st.looked = {}; for (const a of st.annots) st.looked[a.id] = outside(a); sset(st, 'seen', st.looked); }
   }
 
-  // place every comment on the page; keep: a change of "detached" is saved. Only when the page was loaded:
-  // two windows that lay the page out in different ways would else go on correcting each other.
-  function place(st, keep = false) {
+  // how long after a load of the page a comment that is not found counts as detached: until then its
+  // scripts may still draw the element
+  const DRAWN = 3000;
+
+  // whether a comment still has the place it had: its words, with the same text around them when they were found
+  function stands(loc, a) {
+    return !!loc?.range && loc.sure && loc.range.startContainer.isConnected && norm(loc.range.toString()) === norm(a.anchor?.quote ?? a.text);
+  }
+  const samePlace = (x, y) => !!x && !!y && (x.el ? x.el === y.el : !!y.range && x.range.startContainer === y.range.startContainer
+    && x.range.startOffset === y.range.startOffset && x.range.endContainer === y.range.endContainer && x.range.endOffset === y.range.endOffset);
+
+  // Places the comments on the page; returns whether a place changed. A comment that is found is not
+  // detached any more. One that is not found is marked detached only once after a load of the page: a page
+  // that draws and removes an element in turns, or two windows that lay it out in different ways, would
+  // else cause one save after the other.
+  function place(st) {
     const doc = st.f.contentDocument;
-    if (!doc?.body) return;
+    // not while another document is loaded, nor on an error that the frame shows in place of the page
+    if (!doc?.body || doc !== st.doc) return false;
+    const was = st.where || {}, judge = !st.judged && st.comments.loaded && performance.now() - st.loadedAt >= DRAWN;
+    let moved = false, changed = false;
     st.where = {};
-    let changed = false;
-    for (const a of st.annots) {
-      const loc = locate(doc, a);
-      if (loc) st.where[a.id] = loc;
-      if (keep && !!a.detached !== !loc) { a.detached = !loc; changed = true; }
-    }
+    shared = new Map();
+    try {
+      for (const a of st.annots) {
+        const old = was[a.id];
+        let loc = stands(old, a) ? old : locate(doc, a);
+        if (loc && loc !== old && samePlace(loc, old)) { old.sure = loc.sure; loc = old; }   // what is known of the place stays (wordSpan)
+        if (loc) st.where[a.id] = loc;
+        if (loc !== (old || null)) moved = true;
+        if (loc ? a.detached : judge && !a.detached) { a.detached = !loc; changed = st.comments.loaded; }
+      }
+    } finally { shared = null; }
+    if (judge) st.judged = moved = true;
     if (changed) save(st);
+    return moved;
+  }
+
+  // whether the list says that a comment is not on the page
+  const lost = (st, a) => st.judged ? !st.where[a.id] : !!a.detached;
+
+  // ---- following the page: its scripts and its layout move what the comments are on ----
+
+  // After a change of the page the comments are placed and drawn again: in the next frame, and then not
+  // before 150 ms and twenty times of what it took have gone by. So a page that changes all the time (an
+  // animation, a running counter, a live plot) costs 5 % at most. A tab that is not shown waits until it is.
+  function follow(st) {
+    if (st.t.id !== active) { st.behind = true; return; }
+    if (st.due) return;
+    st.due = true;
+    setTimeout(() => requestAnimationFrame(() => {
+      st.due = false;
+      if (S[st.t.id] !== st) return;
+      const from = performance.now(), rows = () => listOrder(st).map(a => a.id + lost(st, a)).join(), before = rows();
+      // the list is drawn again only when it changed: it may be scrolled
+      if (place(st) && rows() !== before) draw(); else marks(st);
+      const now = performance.now();
+      st.next = now + Math.max(150, 20 * (now - from));
+    }), Math.max(0, (st.next || 0) - performance.now()));
+  }
+
+  // what tells of such a change in the window w of a page
+  function watch(st, w) {
+    const doc = w.document, own = n => !!(n.nodeType === 1 ? n : n.parentElement)?.closest('#__jd_marks');
+    // the nodes of just-doc are not the page's
+    const ours = r => own(r.target) || (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(n => n.id === '__jd_marks'));
+    new w.MutationObserver(list => { if (!st.due && !list.every(ours)) follow(st); }).observe(doc, { subtree: true, childList: true,
+      characterData: true, attributeFilter: ['id', 'class', 'style', 'src', 'hidden', 'open', 'data-src', 'data-jd-was'] });
+    const size = new w.ResizeObserver(() => follow(st));
+    for (const e of [doc.documentElement, doc.body]) if (e) size.observe(e);
+    // a picture, a font, an opened <details>, the end of a transition
+    for (const t of ['load', 'toggle', 'transitionend', 'animationend']) w.addEventListener(t, () => follow(st), true);
+    doc.fonts?.addEventListener('loadingdone', () => follow(st));
+    // scrolled, the window or a box in it (also sideways): the marks and the card follow in the same frame
+    let frame = 0;
+    w.addEventListener('scroll', () => { if (!frame) frame = w.requestAnimationFrame(() => { frame = 0; marks(st); }); }, true);
   }
 
   // ---- where a comment stands: as in the PDF viewer (index.html), with the same names ----
@@ -1298,7 +1388,7 @@ const LIVE = (() => {
       const [key, word] = standing(st, a), quote = (a.text || '').replace(/\s+/g, ' '), tag = a.anchor?.scene ? sceneText(a.anchor.scene) : '‹' + (a.anchor?.tag || 'element') + '›';
       const where = (a.anchor?.id ? '#' + a.anchor.id : a.anchor?.src || a.anchor?.tag || '') + (a.anchor?.src && a.anchor?.id ? ' · ' + a.anchor.src : '');
       const l1 = document.createElement('div'); l1.className = 'l1';
-      l1.append(span('span', word, 'st ' + key), span('b', '#' + (a.n ?? '…')), span('span', where + (a.detached ? ' · not found on the page' : ''), 'wh'));
+      l1.append(span('span', word, 'st ' + key), span('b', '#' + (a.n ?? '…')), span('span', where + (lost(st, a) ? ' · not found on the page' : ''), 'wh'));
       l1.append(span('span', quote ? '«' + quote + '»' : a.change ? '(removed) «' + a.change + '»' : tag, 'qq'));
       const r = (a.replies || []).at(-1), l2 = document.createElement('div');
       l2.className = 'l2' + (r?.from ? '' : ' me');
@@ -1339,6 +1429,7 @@ const LIVE = (() => {
       if (S[id].old) { S[id].old.style.width = S[id].f.style.width; S[id].old.style.display = id === active ? '' : 'none'; }
       marks(S[id]);
     }
+    if (st?.behind) { st.behind = false; follow(st); }
     drawState();
     document.getElementById('fchg').textContent = st ? changeInfo(st) : '';
     document.body.classList.toggle('oldview', !!st?.oldShown);
@@ -1578,8 +1669,8 @@ const LIVE = (() => {
 
   // the anchor of a comment on the text of the range r, whose normalised text is quote
   function textAnchor(doc, r, quote) {
-    const h = findText(doc.body, quote).find(h => r.intersectsNode(h.map[h.at][0])) || findText(doc.body, quote)[0];
-    const prefix = h ? h.str.slice(Math.max(0, h.at - 32), h.at) : '', suffix = h ? h.str.slice(h.end, h.end + 32) : '';
+    const hits = findText(doc.body, quote), h = hits.find(h => r.intersectsNode(nodeAt(h.index, h.at)[0])) || hits[0], str = h?.index.str;
+    const prefix = h ? str.slice(Math.max(0, h.at - 32), h.at) : '', suffix = h ? str.slice(h.end, h.end + 32) : '';
     return anchorOf(doc, elementOf(r.commonAncestorContainer), quote, prefix, suffix);
   }
 
@@ -1936,6 +2027,7 @@ const LIVE = (() => {
       case 'u':
         if (!st.undo.length) return false;
         st.annots.push(st.undo.pop());
+        place(st);
         save(st);
         return true;
       case 'n': step(st, 1); return true;
@@ -1968,12 +2060,13 @@ const LIVE = (() => {
   async function attach(f, t) {
     const st = S[t.id] = S[t.id] || { annots: [], undo: [], rounds: [], allOpen: false, flip: new Set(), selFolded: false,
                                       archive: false, noHl: false, looked: {}, filed: [], chgOpen: false };
-    Object.assign(st, { t, f, where: {}, drawing: null });
+    Object.assign(st, { t, f, where: {}, drawing: null, judged: false, loadedAt: performance.now() });
     st.comments ||= storeOf(st);
     // the page was loaded again: what was marked on the old one is gone, and the old page of gb with it
     st.old?.remove();
     Object.assign(st, { old: null, oldShown: null, oldWant: null, changes: null, item: null, texts: {}, comparing: false });
     const w = f.contentWindow;
+    st.doc = w.document;
     // zoomed: a drag with the middle button, or with Space held, pans; nothing of it reaches the page
     let held = null;
     zoomWheel(st, w);
@@ -2014,9 +2107,7 @@ const LIVE = (() => {
       }, true);
     w.addEventListener('mousemove', e => st.pointer = { x: e.clientX, y: e.clientY }, true);
     w.addEventListener('resize', () => marks(st));
-    // scrolled (also sideways): the card is placed again, so that it stays in the window
-    let placing = 0;
-    w.addEventListener('scroll', () => { if (!placing) placing = w.requestAnimationFrame(() => { placing = 0; placeCard(st); }); });
+    watch(st, w);
     // A click that ends a selection of text (a drag, a double click) or that selects a comment is not
     // passed on to the page: a deck would go to another slide on it. A link still opens.
     w.addEventListener('mousedown', e => st.down = { x: e.clientX, y: e.clientY }, true);
@@ -2035,11 +2126,11 @@ const LIVE = (() => {
     w.addEventListener('jd-ready', () => marks(st));
     st.comments.load();
     await Promise.all([st.comments.settled(), loadRounds(st)]);
-    place(st, st.comments.loaded);
+    place(st);
     showNews(st);
     draw();
-    // plots and other content that scripts draw a moment later
-    setTimeout(() => { if (st.f === f && S[t.id] === st) { place(st, st.comments.loaded); draw(); } }, 1500);
+    // what scripts draw a moment later is there by now (see DRAWN)
+    setTimeout(() => { if (S[t.id] === st && f.contentDocument === w.document) { place(st); draw(); } }, DRAWN + 50);
     // the marks of the changes stay on when the page is loaded again
     const kind = st.chgKind ?? sget(st, 'changes', '');
     if (kind) {
@@ -2053,7 +2144,7 @@ const LIVE = (() => {
 
   function forget(id) { if (S[id]) S[id].oldWant = null; S[id]?.comments.stop(); S[id]?.old?.remove(); S[id]?.host?.remove(); delete S[id]; }
 
-  // the page moves under the marks when its layout changes (a plot is drawn, a window resized)
+  // what moves the page under the marks and is not seen by watch
   setInterval(() => { const st = S[active]; if (st) marks(st); }, 1000);
 
   // whether a comment of the page is not saved yet

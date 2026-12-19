@@ -160,3 +160,13 @@ one, and so is ssh: `tests/fake-ssh.py`, whose network is broken by files in the
 `FAKE_SSH_STATE`. It takes a minute, needs git, and uses ports 8991 to 8993 (`SERVER_PORT`).
 
     uv run python tests/server.py    # exit code 1 if a check fails
+
+`phone.mjs` checks `_lib/phone-review.js` with a small test server of its own (no just-doc): framed
+in a sandbox without `allow-same-origin`, as in the just-chat viewer, selecting text shows the Comment
+button, a comment is counted and listed, and Hand over posts the `jd-review` message with the
+comments (quote, text around it, remark) and the answers (a pill, a toggle, a text field; no choice
+gives `null` and `false`). The script does nothing in a page of its own and in a frame of the same
+site. Needs Node 22 or newer and Chromium or Chrome; port 8965 and debugging port 9365
+(`PHONE_PORT`, `PHONE_CDP_PORT`).
+
+    node tests/phone.mjs     # exit code 1 if a check fails

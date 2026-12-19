@@ -116,7 +116,7 @@ Plotly.newPlot('plot2', [{y: window.DATA}], {paper_bgcolor: '#ffeedd', font: {co
   check('unknown live id gives 404', (await fetch(base + '/live/nothing/page.html')).status === 404);
   for (const [p, type] of [['plotly.min.js', 'text/javascript'], ['three/three.module.js', 'text/javascript'],
                            ['three/addons/OrbitControls.js', 'text/javascript'], ['three/fast.js', 'text/javascript'], ['three/scene.js', 'text/javascript'],
-                           ['occt/occt-import-js.js', 'text/javascript'], ['occt/occt-import-js.wasm', 'application/wasm'], ['page.css', 'text/css']]) {
+                           ['phone-review.js', 'text/javascript'], ['occt/occt-import-js.js', 'text/javascript'], ['occt/occt-import-js.wasm', 'application/wasm'], ['page.css', 'text/css']]) {
     const lines = await firstLines(`/_lib/${p}`);
     check(`/_lib/${p} served as ${type}`, /^HTTP\/1\.\d 200/.test(lines) && new RegExp(`^content-type: ${type}`, "mi").test(lines), lines.replace(/\r\n/g, ' | '));
   }

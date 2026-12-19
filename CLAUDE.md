@@ -24,7 +24,7 @@ the JSON format, export and the LaTeX source lookup.
   copies of Plotly 4.1.2 and three.js r186 (MIT, licences in `licenses/`; only
   the three.js add-on imports were made relative), `occt/` (occt-import-js
   0.0.23, the STEP reader, LGPL, 7.6 MB `.wasm`; its licences in `licenses/`),
-  and our own `page.css`, `plotly-theme.js`, `three/touchpad.js`,
+  and our own `page.css`, `plotly-theme.js`, `phone-review.js` (the phone review of a page framed in just-chat), `three/touchpad.js`,
   `three/fast.js` and `three/scene.js` (`<jd-scene>`, derived from
   agent-canvas, MIT; `live.js` pins comments to its surface points).
 - `pyproject.toml` — packaging; built with hatchling.
@@ -66,6 +66,7 @@ node tests/live.mjs               # live pages, their comments, /_lib/ and --hc-
 node tests/update.mjs             # a running just-doc of another version is updated
 node tests/race.mjs               # commands at the same moment: one just-doc, one window
 node tests/groups.mjs             # groups of tabs by hc terminal: chips, keys, labels, restart
+node tests/phone.mjs             # _lib/phone-review.js framed like in the just-chat viewer
 node tests/life.mjs               # start in the background, kept tabs, just-doc with no file, the log
 uv run python tests/server.py     # threads, conversions, files that vanish, dead ssh connections, --wait
 ```

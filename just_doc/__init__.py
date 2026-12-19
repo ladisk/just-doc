@@ -109,7 +109,7 @@ def build_id():
         package = "0"
     h = hashlib.sha1()
     for f in [Path(__file__), *sorted(WEB.glob("*.html")), *sorted(WEB.glob("*.js")),
-              WEB / "_lib" / "page.css", WEB / "_lib" / "plotly-theme.js"]:
+              WEB / "_lib" / "page.css", WEB / "_lib" / "plotly-theme.js", WEB / "_lib" / "phone-review.js"]:
         try:
             h.update(f.read_bytes())
         except OSError:
@@ -295,6 +295,8 @@ These are served by just-doc; use them instead of the internet:
                                            GLB) with part list, views and section plane, in
                                            which the author can comment on a point of the
                                            surface; see "A model" below
+    /_lib/phone-review.js                  comments and answers on the author's phone, see
+                                           "Pages for the phone" below
     /_lib/occt/                            the STEP reader (occt-import-js) that scene.js loads
                                            by itself; a page does not use it
 
@@ -460,6 +462,16 @@ waits for that Ctrl+Enter (opening the page if needed) and prints the answers
 A single checkbox gives true or false, checkboxes with the same name a list of
 the checked values, radios the chosen value or null, a select with multiple a
 list. Buttons count for nothing.
+
+Pages for the phone: when you send a page to the author's phone with a line
+"Send to phone: /path/page.html" (just-chat), add
+
+    <script src="/_lib/phone-review.js"></script>
+
+to it. On the phone the author selects text and taps Comment, fills in the
+fields, and taps Hand over. The comments and the answers come back to you as a
+chat message, not through --wait. The script does nothing in a browser or in the
+just-doc window.
 
 The author can also comment on a live page, as on a PDF: on selected text, or
 on the element under the mouse. On a <jd-scene> the author points at the model

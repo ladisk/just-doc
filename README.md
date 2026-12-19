@@ -735,6 +735,7 @@ assistant writes needs neither the internet nor copies of them:
                                        (colours in the layout and config.responsive win)
 /_lib/three/three.module.js            three.js r186 as an ES module
 /_lib/three/addons/OrbitControls.js    also GLTFLoader.js and STLLoader.js
+/_lib/phone-review.js                  comments and answers on a phone, see "A page on the phone"
 /_lib/three/touchpad.js                touchpad(controls): two-finger scroll pans, pinch
                                        zooms, shift + scroll turns; a mouse wheel zooms
 /_lib/three/fast.js                    mergeByMaterial(root, {keep}): a model of thousands of
@@ -961,6 +962,23 @@ the checked values, radios the chosen value (null: none), a select with
 Without `--live`, `--wait` and `--read` are about the comments of the PDF of
 the same file, as before. On a page of another machine the answers are kept on
 that machine, where its agent runs `--wait`.
+
+### A page on the phone
+
+A page can be reviewed on a phone shown by just-chat
+(`Send to phone: /path/page.html` in a reply). Add the script to the page:
+
+```html
+<script src="/_lib/phone-review.js"></script>
+```
+
+On the phone, selected text gets a Comment button, the comments are listed in a
+bar at the bottom, and Hand over posts them with the answers of the named fields
+(same rules as above) to the app that shows the page, as the message
+`{type: 'jd-review', v: 1, title, comments: [{quote, prefix, suffix, comment}], answers}`:
+at most 50 comments of 2000 characters, about 30 KB in all. just-chat turns it into a chat message,
+so the answers do not come back through `--wait`. In a browser and in the just-doc
+window (where the parent frame is of the same site) the script does nothing.
 
 ### Comments on a live page
 
